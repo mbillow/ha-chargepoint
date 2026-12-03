@@ -35,6 +35,7 @@ from .const import (
     OPTION_PUBLIC_CHARGERS,
     POLL_INTERVAL_DEFAULT,
     POLL_INTERVAL_OPTIONS,
+    USER_AGENT,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -109,7 +110,7 @@ async def _login_with_password(
 ) -> Tuple[str | None, str | None, str | None]:
     """Attempt password login. Returns (coulomb_token, error_key, captcha_url)."""
     try:
-        client = await ChargePoint.create(username)
+        client = await ChargePoint.create(username, user_agent=USER_AGENT)
         await client.login_with_password(password)
         token = client.coulomb_token
         await client.close()
@@ -130,7 +131,9 @@ async def _login_with_token(
 ) -> Tuple[str | None, str | None]:
     """Attempt token login. Returns (coulomb_token, error_key)."""
     try:
-        client = await ChargePoint.create(username, coulomb_token=coulomb_token)
+        client = await ChargePoint.create(
+            username, coulomb_token=coulomb_token, user_agent=USER_AGENT
+        )
         token = client.coulomb_token
         await client.close()
         return token, None
