@@ -61,6 +61,7 @@ from .const import (
     POLL_INTERVAL_OPTIONS,
     PUBLIC_STATION_ID_PREFIX,
     TOKEN_FILE_NAME,
+    USER_AGENT,
     VERSION,
 )
 
@@ -253,7 +254,9 @@ async def _async_recreate_client(
     """
     await old_client.close()
     try:
-        return await ChargePoint.create(username, coulomb_token=stored_token)
+        return await ChargePoint.create(
+            username, coulomb_token=stored_token, user_agent=USER_AGENT
+        )
     except (DatadomeCaptcha, InvalidSession) as exc:
         _LOGGER.error("Automatic re-login failed; manual reauthentication required")
         raise ConfigEntryAuthFailed(exc) from exc
@@ -362,6 +365,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         client: ChargePoint = await ChargePoint.create(
             username,
             coulomb_token=coulomb_token,
+            user_agent=USER_AGENT,
         )
     except DatadomeCaptcha:
         _LOGGER.error(

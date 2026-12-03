@@ -13,6 +13,7 @@ from custom_components.chargepoint.const import (
     CONF_USERNAME,
     DOMAIN,
     OPTION_PUBLIC_CHARGERS,
+    USER_AGENT,
 )
 
 from .conftest import (
@@ -35,6 +36,23 @@ from .conftest import (
 
 async def test_setup_entry_success(hass, setup_integration, config_entry):
     assert config_entry.state == ConfigEntryState.LOADED
+
+
+async def test_setup_entry_passes_integration_user_agent(
+    hass, config_entry, mock_client
+):
+    with patch(
+        "custom_components.chargepoint.ChargePoint.create",
+        new_callable=AsyncMock,
+        return_value=mock_client,
+    ) as mock_create:
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert mock_create.await_args is not None
+    assert mock_create.await_args.kwargs["user_agent"] == USER_AGENT
+    assert USER_AGENT.startswith("ha-chargepoint/")
 
 
 async def test_setup_entry_datadome_captcha_fails_auth(hass, config_entry):

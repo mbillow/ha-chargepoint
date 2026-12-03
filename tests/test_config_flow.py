@@ -7,12 +7,17 @@ from homeassistant.const import CONF_ACCESS_TOKEN
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.chargepoint.config_flow import (
+    _login_with_password,
+    _login_with_token,
+)
 from custom_components.chargepoint.const import (
     CONF_COULOMB_TOKEN,
     CONF_USERNAME,
     DOMAIN,
     OPTION_POLL_INTERVAL,
     OPTION_PUBLIC_CHARGERS,
+    USER_AGENT,
 )
 
 from .conftest import (
@@ -26,6 +31,27 @@ from .conftest import (
     make_mock_map_station,
     make_mock_station_info,
 )
+
+# ---------------------------------------------------------------------------
+# User agent
+# ---------------------------------------------------------------------------
+
+
+async def test_login_helpers_pass_integration_user_agent():
+    client = AsyncMock()
+    client.coulomb_token = COULOMB_TOKEN
+    with patch(
+        "custom_components.chargepoint.config_flow.ChargePoint.create",
+        new_callable=AsyncMock,
+        return_value=client,
+    ) as mock_create:
+        await _login_with_password(USERNAME, "secret")
+        await _login_with_token(USERNAME, COULOMB_TOKEN)
+
+    assert mock_create.await_count == 2
+    for call in mock_create.await_args_list:
+        assert call.kwargs["user_agent"] == USER_AGENT
+
 
 # ---------------------------------------------------------------------------
 # User step
