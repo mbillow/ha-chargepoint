@@ -33,9 +33,12 @@ from .const import (
     DOMAIN,
     OPTION_POLL_INTERVAL,
     OPTION_PUBLIC_CHARGERS,
+    OPTION_VEHICLE_INTERVAL,
     POLL_INTERVAL_DEFAULT,
     POLL_INTERVAL_OPTIONS,
     USER_AGENT,
+    VEHICLE_INTERVAL_DEFAULT,
+    VEHICLE_INTERVAL_OPTIONS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,8 +63,9 @@ def _captcha_token_schema() -> vol.Schema:
     return vol.Schema({vol.Required(CONF_COULOMB_TOKEN, default=""): str})
 
 
-def _poll_interval_schema(
+def _settings_schema(
     poll_interval: int | str = POLL_INTERVAL_DEFAULT,
+    vehicle_interval: int | str = VEHICLE_INTERVAL_DEFAULT,
 ) -> vol.Schema:
     return vol.Schema(
         {
@@ -75,7 +79,20 @@ def _poll_interval_schema(
                         ],
                     }
                 }
-            )
+            ),
+            vol.Required(
+                OPTION_VEHICLE_INTERVAL, default=str(vehicle_interval)
+            ): selector(
+                {
+                    "select": {
+                        "mode": "dropdown",
+                        "options": [
+                            {"label": k, "value": str(v)}
+                            for k, v in VEHICLE_INTERVAL_OPTIONS.items()
+                        ],
+                    }
+                }
+            ),
         }
     )
 
@@ -311,14 +328,16 @@ class OptionsFlowHandler(OptionsFlow):
     async def async_step_update_settings(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Manage poll interval."""
+        """Manage the poll interval and the connected-vehicle update interval."""
         if user_input is not None:
             poll_interval = int(user_input[OPTION_POLL_INTERVAL])
+            vehicle_interval = int(user_input[OPTION_VEHICLE_INTERVAL])
             self.hass.config_entries.async_update_entry(
                 self.config_entry,
                 options={
                     **self.config_entry.options,
                     OPTION_POLL_INTERVAL: poll_interval,
+                    OPTION_VEHICLE_INTERVAL: vehicle_interval,
                 },
             )
             await self.hass.config_entries.async_reload(self.config_entry.entry_id)
@@ -326,10 +345,13 @@ class OptionsFlowHandler(OptionsFlow):
 
         return self.async_show_form(
             step_id="update_settings",
-            data_schema=_poll_interval_schema(
+            data_schema=_settings_schema(
                 self.config_entry.options.get(
                     OPTION_POLL_INTERVAL, POLL_INTERVAL_DEFAULT
-                )
+                ),
+                self.config_entry.options.get(
+                    OPTION_VEHICLE_INTERVAL, VEHICLE_INTERVAL_DEFAULT
+                ),
             ),
         )
 

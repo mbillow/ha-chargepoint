@@ -181,6 +181,8 @@ def make_mock_vehicle(*, linked=True, nickname="Testmobile"):
         vehicle.vehicle_state.range_km = 185.0
         vehicle.vehicle_state.odometer_km = 129634.0
         vehicle.vehicle_state.charge_limit = 100.0
+        vehicle.vehicle_state.location.latitude = 12.5
+        vehicle.vehicle_state.location.longitude = -45.25
     else:
         vehicle.vehicle_state = None
     return vehicle

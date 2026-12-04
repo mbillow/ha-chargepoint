@@ -60,6 +60,7 @@ from .const import (
     ISSUE_URL,
     OPTION_POLL_INTERVAL,
     OPTION_PUBLIC_CHARGERS,
+    OPTION_VEHICLE_INTERVAL,
     PLATFORMS,
     POLL_INTERVAL_DEFAULT,
     POLL_INTERVAL_OPTIONS,
@@ -67,7 +68,8 @@ from .const import (
     TOKEN_FILE_NAME,
     USER_AGENT,
     VEHICLE_ID_PREFIX,
-    VEHICLE_UPDATE_INTERVAL,
+    VEHICLE_INTERVAL_DEFAULT,
+    VEHICLE_INTERVAL_OPTIONS,
     VERSION,
 )
 
@@ -270,24 +272,56 @@ async def _async_recreate_client(
         raise UpdateFailed from exc
 
 
+def _vehicle_interval(options: Mapping[str, Any]) -> int:
+    """Return the configured vehicle refresh interval in seconds (0 = off)."""
+    interval = options.get(OPTION_VEHICLE_INTERVAL, VEHICLE_INTERVAL_DEFAULT)
+    if interval not in VEHICLE_INTERVAL_OPTIONS.values():
+        return VEHICLE_INTERVAL_DEFAULT
+    return interval
+
+
+def _charging_marker(data: Optional[dict]) -> tuple[Any, Any]:
+    """Identify the current charging session and its state.
+
+    A change between two updates means a session started, ended, or moved to
+    another state (for example from charging to fully charged).
+    """
+    if not data:
+        return (None, None)
+    status = data.get(ACCT_CRG_STATUS)
+    session = data.get(ACCT_SESSION)
+    return (
+        getattr(status, "session_id", None),
+        getattr(session, "charging_state", None),
+    )
+
+
 async def _async_fetch_vehicles(
-    client: ChargePoint, previous_data: Optional[dict]
+    client: ChargePoint,
+    previous_data: Optional[dict],
+    interval: int,
+    force: bool = False,
 ) -> tuple[dict[int, ElectricVehicle], Optional[datetime]]:
     """Fetch the vehicles that are linked in the ChargePoint app (connected car).
 
     Returns the vehicles that report live state, keyed by vehicle ID, and the
-    time they were fetched. They are refreshed at most every
-    VEHICLE_UPDATE_INTERVAL seconds; between refreshes, and when the request
-    fails, the last known data is kept so a vehicle API problem never affects
-    charger entities.
+    time they were fetched. They are refreshed at most every ``interval``
+    seconds, or right away when ``force`` is set; ``interval`` 0 turns the
+    request off. Between refreshes, and when the request fails, the last known
+    data is kept so a vehicle API problem never affects charger entities.
     """
+    if interval <= 0:
+        return {}, None
+
     previous: dict[int, ElectricVehicle] = (previous_data or {}).get(
         ACCT_VEHICLES
     ) or {}
     updated: Optional[datetime] = (previous_data or {}).get(ACCT_VEHICLES_UPDATED)
     now = dt_util.utcnow()
-    if updated is not None and now - updated < timedelta(
-        seconds=VEHICLE_UPDATE_INTERVAL
+    if (
+        not force
+        and updated is not None
+        and now - updated < timedelta(seconds=interval)
     ):
         return previous, updated
 
@@ -373,8 +407,16 @@ async def _async_coordinator_update(
 
         data[ACCT_PUBLIC_STATIONS] = await _fetch_public_stations(client, entry.options)
 
+        # Refresh vehicles early when a charging session starts, ends or changes
+        # state, so the charge level at those moments is captured.
+        charging_changed = previous_data is not None and _charging_marker(
+            previous_data
+        ) != _charging_marker(data)
         data[ACCT_VEHICLES], data[ACCT_VEHICLES_UPDATED] = await _async_fetch_vehicles(
-            client, previous_data
+            client,
+            previous_data,
+            _vehicle_interval(entry.options),
+            force=charging_changed,
         )
 
         return data

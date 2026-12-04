@@ -91,16 +91,19 @@ To remove a station, go to `Settings > Devices & Services > ChargePoint` and cho
 
 ## Connected Vehicles
 
-If a vehicle is linked in the ChargePoint app (the app shows its charge level and odometer), the integration creates a device for it with these sensors:
+If a vehicle is linked in the ChargePoint app (the app shows its charge level and odometer), the integration creates a device for it with these entities:
 
 | Entity | Description |
 |---|---|
 | Battery | State of charge in percent |
 | Range | Estimated remaining range |
 | Odometer | Total distance driven |
-| Charge Limit | The vehicle's active charge limit in percent |
+| Charge Limit | The charge limit ChargePoint reports, in percent. Disabled by default: it does not always match the limit set in the vehicle. |
+| Location | Where the vehicle was last parked, as a device tracker. Disabled by default. |
 
-ChargePoint receives this data through its connected-car link to the vehicle's manufacturer, so it is only as recent as that link. The integration refreshes it at most every 15 minutes, regardless of the polling interval. Vehicles that are not linked in the app get no entities, and the vehicle's location is not exposed. After linking a vehicle in the app, reload the integration to add its sensors.
+ChargePoint receives this data through its connected-car link to the vehicle's manufacturer, so it is only as recent as that link, and it is not meant to replace a dedicated integration for the vehicle. By default the integration refreshes it once an hour, and also when a charging session starts, ends or changes state. To change the interval or turn the vehicle request off, go to `Settings > Devices & Services > ChargePoint` and choose `Configure > Component Settings > Connected Vehicle Update Interval`.
+
+Vehicles that are not linked in the app get no entities. After linking a vehicle in the app, reload the integration to add them.
 
 ## Energy Tracking
 

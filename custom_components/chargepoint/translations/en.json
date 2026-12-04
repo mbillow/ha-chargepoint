@@ -47,7 +47,11 @@
       "update_settings": {
         "title": "Component Settings",
         "data": {
-          "poll_interval": "Refresh Poll Interval"
+          "poll_interval": "Refresh Poll Interval",
+          "vehicle_update_interval": "Connected Vehicle Update Interval"
+        },
+        "data_description": {
+          "vehicle_update_interval": "How often to refresh the charge level, range and odometer of vehicles linked in the ChargePoint app. They are also refreshed when a charging session starts, ends or changes state."
         }
       },
       "manage_chargers": {

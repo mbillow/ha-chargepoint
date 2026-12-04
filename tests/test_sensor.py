@@ -4,22 +4,30 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.chargepoint.const import (
     ACCT_CHARGER_STATUS,
     ACCT_HOME_CRGS,
+    CONF_USERNAME,
     DATA_COORDINATOR,
     DOMAIN,
-    VEHICLE_UPDATE_INTERVAL,
+    OPTION_VEHICLE_INTERVAL,
+    VEHICLE_INTERVAL_DEFAULT,
 )
 
 from .conftest import (
     CHARGER_ID,
+    COULOMB_TOKEN,
     USER_ID,
+    USERNAME,
     VEHICLE_ID,
     get_entity_id,
     make_communication_error,
     make_mock_charger_status,
+    make_mock_session,
+    make_mock_user_charging_status,
     make_mock_vehicle,
 )
 
@@ -222,6 +230,8 @@ async def test_charger_entity_available_after_status_recovers(
 # ---------------------------------------------------------------------------
 
 VEHICLE_SENSOR_KEYS = ("battery", "range", "odometer", "charge_limit")
+# charge_limit is disabled by default, so it has no state unless enabled.
+ENABLED_VEHICLE_SENSOR_KEYS = ("battery", "range", "odometer")
 
 
 def _vehicle_entity_id(hass, key):
@@ -265,8 +275,37 @@ async def test_vehicle_sensor_states(hass, setup_integration_with_vehicle):
     assert odometer.attributes["unit_of_measurement"] == "km"
     assert odometer.attributes["state_class"] == "total_increasing"
 
-    charge_limit = hass.states.get(_vehicle_entity_id(hass, "charge_limit"))
-    assert charge_limit.state == "100.0"
+
+async def test_charge_limit_sensor_disabled_by_default(
+    hass, setup_integration_with_vehicle
+):
+    entity_id = _vehicle_entity_id(hass, "charge_limit")
+    assert entity_id is not None
+    entry = er.async_get(hass).async_get(entity_id)
+    assert entry.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+    assert hass.states.get(entity_id) is None
+
+
+async def test_charge_limit_sensor_when_enabled(
+    hass, config_entry, mock_client_with_vehicle
+):
+    config_entry.add_to_hass(hass)
+    er.async_get(hass).async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"vehicle_{VEHICLE_ID}_charge_limit",
+        config_entry=config_entry,
+        disabled_by=None,
+    )
+    with patch(
+        "custom_components.chargepoint.ChargePoint.create",
+        new_callable=AsyncMock,
+        return_value=mock_client_with_vehicle,
+    ):
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert hass.states.get(_vehicle_entity_id(hass, "charge_limit")).state == "100.0"
 
 
 async def test_vehicle_device_uses_nickname(hass, setup_integration_with_vehicle):
@@ -322,7 +361,7 @@ async def test_vehicle_sensor_unknown_when_value_missing(
 async def test_vehicle_refresh_is_throttled(
     hass, setup_integration_with_vehicle, mock_client_with_vehicle, freezer
 ):
-    """Vehicles are fetched at most once per VEHICLE_UPDATE_INTERVAL."""
+    """Without a charging change, vehicles are fetched once per interval."""
     coordinator = hass.data[DOMAIN][setup_integration_with_vehicle.entry_id][
         DATA_COORDINATOR
     ]
@@ -336,7 +375,7 @@ async def test_vehicle_refresh_is_throttled(
     updated = make_mock_vehicle()
     updated.vehicle_state.state_of_charge = 80.0
     mock_client_with_vehicle.get_vehicles = AsyncMock(return_value=[updated])
-    freezer.tick(timedelta(seconds=VEHICLE_UPDATE_INTERVAL + 1))
+    freezer.tick(timedelta(seconds=VEHICLE_INTERVAL_DEFAULT + 1))
     await coordinator.async_refresh()
     await hass.async_block_till_done()
 
@@ -354,7 +393,7 @@ async def test_vehicle_state_retained_when_fetch_fails(
     mock_client_with_vehicle.get_vehicles = AsyncMock(
         side_effect=make_communication_error()
     )
-    freezer.tick(timedelta(seconds=VEHICLE_UPDATE_INTERVAL + 1))
+    freezer.tick(timedelta(seconds=VEHICLE_INTERVAL_DEFAULT + 1))
     await coordinator.async_refresh()
     await hass.async_block_till_done()
 
@@ -381,9 +420,111 @@ async def test_vehicle_sensors_unavailable_when_link_is_removed(
     mock_client_with_vehicle.get_vehicles = AsyncMock(
         return_value=[make_mock_vehicle(linked=False)]
     )
-    freezer.tick(timedelta(seconds=VEHICLE_UPDATE_INTERVAL + 1))
+    freezer.tick(timedelta(seconds=VEHICLE_INTERVAL_DEFAULT + 1))
     await coordinator.async_refresh()
     await hass.async_block_till_done()
 
-    for key in VEHICLE_SENSOR_KEYS:
+    for key in ENABLED_VEHICLE_SENSOR_KEYS:
         assert hass.states.get(_vehicle_entity_id(hass, key)).state == "unavailable"
+
+
+async def _setup_with_vehicle_interval(hass, mock_client, interval):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_USERNAME: USERNAME, "access_token": COULOMB_TOKEN},
+        options={OPTION_VEHICLE_INTERVAL: interval},
+        entry_id="test_chargepoint_vehicle_interval",
+        version=1,
+    )
+    with patch(
+        "custom_components.chargepoint.ChargePoint.create",
+        new_callable=AsyncMock,
+        return_value=mock_client,
+    ):
+        entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    return entry
+
+
+async def test_vehicle_interval_option_is_used(hass, mock_client_with_vehicle, freezer):
+    entry = await _setup_with_vehicle_interval(hass, mock_client_with_vehicle, 900)
+    coordinator = hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR]
+    assert mock_client_with_vehicle.get_vehicles.await_count == 1
+
+    freezer.tick(timedelta(seconds=600))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert mock_client_with_vehicle.get_vehicles.await_count == 1
+
+    freezer.tick(timedelta(seconds=301))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert mock_client_with_vehicle.get_vehicles.await_count == 2
+
+
+async def test_invalid_vehicle_interval_falls_back_to_default(
+    hass, mock_client_with_vehicle, freezer
+):
+    entry = await _setup_with_vehicle_interval(hass, mock_client_with_vehicle, 5)
+    coordinator = hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR]
+
+    freezer.tick(timedelta(seconds=VEHICLE_INTERVAL_DEFAULT - 60))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert mock_client_with_vehicle.get_vehicles.await_count == 1
+
+
+async def test_vehicle_interval_off_skips_vehicles(
+    hass, mock_client_with_vehicle, freezer
+):
+    entry = await _setup_with_vehicle_interval(hass, mock_client_with_vehicle, 0)
+    coordinator = hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR]
+
+    freezer.tick(timedelta(hours=3))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    mock_client_with_vehicle.get_vehicles.assert_not_awaited()
+    for key in VEHICLE_SENSOR_KEYS:
+        assert _vehicle_entity_id(hass, key) is None
+
+
+async def test_vehicle_refreshed_when_charging_session_changes(
+    hass, setup_integration_with_vehicle, mock_client_with_vehicle
+):
+    """A session starting, changing state or ending refreshes vehicles at once."""
+    client = mock_client_with_vehicle
+    coordinator = hass.data[DOMAIN][setup_integration_with_vehicle.entry_id][
+        DATA_COORDINATOR
+    ]
+    assert client.get_vehicles.await_count == 1
+
+    # Session starts.
+    session = make_mock_session(state="IN_USE")
+    client.get_user_charging_status = AsyncMock(
+        return_value=make_mock_user_charging_status()
+    )
+    client.get_charging_session = AsyncMock(return_value=session)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert client.get_vehicles.await_count == 2
+
+    # Same session, same state: no extra request.
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert client.get_vehicles.await_count == 2
+
+    # Charging finishes while the session is still open.
+    client.get_charging_session = AsyncMock(
+        return_value=make_mock_session(state="FULLY_CHARGED")
+    )
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert client.get_vehicles.await_count == 3
+
+    # Session ends.
+    client.get_user_charging_status = AsyncMock(return_value=None)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert client.get_vehicles.await_count == 4

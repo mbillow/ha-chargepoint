@@ -17,6 +17,7 @@ from custom_components.chargepoint.const import (
     DOMAIN,
     OPTION_POLL_INTERVAL,
     OPTION_PUBLIC_CHARGERS,
+    OPTION_VEHICLE_INTERVAL,
     USER_AGENT,
 )
 
@@ -493,6 +494,25 @@ async def test_options_update_settings(hass, setup_integration, config_entry):
     assert result["type"] == FlowResultType.ABORT
     assert result["reason"] == "options_successful"
     assert config_entry.options[OPTION_POLL_INTERVAL] == 60
+    # Not submitted, so the default (1 hour) is stored.
+    assert config_entry.options[OPTION_VEHICLE_INTERVAL] == 3600
+
+
+async def test_options_update_vehicle_interval(hass, setup_integration, config_entry):
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "update_settings"}
+    )
+
+    with patch("homeassistant.config_entries.ConfigEntries.async_reload"):
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            user_input={OPTION_POLL_INTERVAL: "180", OPTION_VEHICLE_INTERVAL: "0"},
+        )
+
+    assert result["type"] == FlowResultType.ABORT
+    assert config_entry.options[OPTION_POLL_INTERVAL] == 180
+    assert config_entry.options[OPTION_VEHICLE_INTERVAL] == 0
 
 
 async def test_options_manage_chargers_shows_submenu(
