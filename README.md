@@ -89,6 +89,19 @@ Each tracked station creates:
 To remove a station, go to `Settings > Devices & Services > ChargePoint` and choose `Configure > Manage Public Chargers > Remove charger(s)`.
 
 
+## Connected Vehicles
+
+If a vehicle is linked in the ChargePoint app (the app shows its charge level and odometer), the integration creates a device for it with these sensors:
+
+| Entity | Description |
+|---|---|
+| Battery | State of charge in percent |
+| Range | Estimated remaining range |
+| Odometer | Total distance driven |
+| Charge Limit | The vehicle's active charge limit in percent |
+
+ChargePoint receives this data through its connected-car link to the vehicle's manufacturer, so it is only as recent as that link. The integration refreshes it at most every 15 minutes, regardless of the polling interval. Vehicles that are not linked in the app get no entities, and the vehicle's location is not exposed. After linking a vehicle in the app, reload the integration to add its sensors.
+
 ## Energy Tracking
 
 **Must be using `v0.1.2` or higher for proper sensor classification.**

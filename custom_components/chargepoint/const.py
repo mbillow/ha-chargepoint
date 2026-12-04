@@ -48,6 +48,8 @@ ACCT_CRG_STATUS = "charging_status"
 ACCT_SESSION = "charging_session"
 ACCT_HOME_CRGS = "home_chargers"
 ACCT_PUBLIC_STATIONS = "public_stations"
+ACCT_VEHICLES = "vehicles"
+ACCT_VEHICLES_UPDATED = "vehicles_updated"
 
 # Per-charger data sub-keys
 ACCT_CHARGER_STATUS = "status"
@@ -57,6 +59,13 @@ ACCT_CHARGER_SCHEDULE = "schedule"
 
 # Public station entity/device identifier prefix
 PUBLIC_STATION_ID_PREFIX = "public_"
+
+# Connected-vehicle entity/device identifier prefix
+VEHICLE_ID_PREFIX = "vehicle_"
+
+# Connected-vehicle state changes slowly and reaches ChargePoint through a
+# third-party link, so it is refreshed less often than charger data (seconds).
+VEHICLE_UPDATE_INTERVAL = 900
 
 # Internal
 DATA_CLIENT = "chargepoint_client"
