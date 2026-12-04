@@ -6,9 +6,11 @@ Custom integration to integrate ChargePoint with Home Assistant.
 import asyncio
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, TypeVar
 
+from aiohttp import ClientConnectionError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ACCESS_TOKEN, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
@@ -205,6 +207,22 @@ def _backfill_station_name2(
         )
 
 
+_T = TypeVar("_T")
+
+
+async def _read_with_retry(read: Callable[[], Awaitable[_T]]) -> _T:
+    """Retry one transient failure on a read required for home charger status."""
+    try:
+        return await read()
+    except CommunicationError as exc:
+        if exc.response.status not in (500, 502, 503, 504):
+            raise
+    except (ClientConnectionError, TimeoutError):
+        pass
+    await asyncio.sleep(2)
+    return await read()
+
+
 async def _async_fetch_home_charger_data(
     client: ChargePoint, charger: int
 ) -> dict[str, Any]:
@@ -219,7 +237,7 @@ async def _async_fetch_home_charger_data(
 
     hcrg_status, hcrg_tech_info, hcrg_config, hcrg_schedule = await asyncio.gather(
         _safe_fetch(
-            client.get_home_charger_status(charger),
+            _read_with_retry(lambda: client.get_home_charger_status(charger)),
             "Failed to get status for charger %s, charger will be marked unavailable",
         ),
         _safe_fetch(
@@ -278,7 +296,7 @@ async def _async_coordinator_update(
         ACCT_PUBLIC_STATIONS: {},
     }
     try:
-        account: Account = await client.get_account()
+        account: Account = await _read_with_retry(client.get_account)
         _LOGGER.debug("Account information: %s", account)
         data[ACCT_INFO] = account
 
@@ -317,7 +335,7 @@ async def _async_coordinator_update(
                 data[ACCT_CRG_STATUS] = previous_data.get(ACCT_CRG_STATUS)
                 data[ACCT_SESSION] = previous_data.get(ACCT_SESSION)
 
-        home_chargers: list = await client.get_home_chargers()
+        home_chargers: list = await _read_with_retry(client.get_home_chargers)
         results = await asyncio.gather(
             *(
                 _async_fetch_home_charger_data(client, charger)

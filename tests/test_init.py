@@ -312,6 +312,56 @@ async def test_coordinator_charger_status_error_sets_status_none(
     assert data[ACCT_HOME_CRGS][CHARGER_ID][ACCT_CHARGER_STATUS] is None
 
 
+@pytest.mark.parametrize(
+    "method", ["get_account", "get_home_chargers", "get_home_charger_status"]
+)
+async def test_transient_read_recovers_before_publishing(
+    hass, setup_integration, mock_client, method
+):
+    from custom_components.chargepoint.const import (
+        ACCT_CHARGER_STATUS,
+        ACCT_HOME_CRGS,
+        DATA_COORDINATOR,
+    )
+
+    read = getattr(mock_client, method)
+    read.reset_mock()
+    failure = make_communication_error()
+    failure.response.status = 503
+    read.side_effect = [failure, read.return_value]
+    coordinator = hass.data[DOMAIN][setup_integration.entry_id][DATA_COORDINATOR]
+    with patch("custom_components.chargepoint.asyncio.sleep", new_callable=AsyncMock):
+        data = await coordinator._async_update_data()
+    assert read.await_count == 2
+    assert (
+        data[ACCT_HOME_CRGS][CHARGER_ID][ACCT_CHARGER_STATUS]
+        is mock_client.get_home_charger_status.return_value
+    )
+
+
+async def test_status_read_exhausts_retry_then_recovers(
+    hass, setup_integration, mock_client
+):
+    from custom_components.chargepoint.const import (
+        ACCT_CHARGER_STATUS,
+        ACCT_HOME_CRGS,
+        DATA_COORDINATOR,
+    )
+
+    read = mock_client.get_home_charger_status
+    read.reset_mock()
+    read.side_effect = [TimeoutError(), make_communication_error(), read.return_value]
+    coordinator = hass.data[DOMAIN][setup_integration.entry_id][DATA_COORDINATOR]
+    with patch("custom_components.chargepoint.asyncio.sleep", new_callable=AsyncMock):
+        failed = await coordinator._async_update_data()
+        assert failed[ACCT_HOME_CRGS][CHARGER_ID][ACCT_CHARGER_STATUS] is None
+        recovered = await coordinator._async_update_data()
+    assert (
+        recovered[ACCT_HOME_CRGS][CHARGER_ID][ACCT_CHARGER_STATUS] is read.return_value
+    )
+    assert read.await_count == 3
+
+
 async def test_coordinator_charging_status_error_does_not_fail_update(
     hass, setup_integration, mock_client
 ):
