@@ -18,6 +18,7 @@ custom_components/chargepoint/   # All integration source code
     manifest.json                # HA integration metadata, dependency declarations
     binary_sensor.py             # public station availability
     button.py                    # start/stop charging, restart charger
+    device_tracker.py            # last parked location of a connected vehicle
     number.py                    # LED brightness
     select.py                    # amperage limit
     sensor.py                    # account balance, session metrics
@@ -31,6 +32,7 @@ tests/
     test_binary_sensor.py
     test_button.py
     test_config_flow.py
+    test_device_tracker.py
     test_number.py
     test_select.py
     test_sensor.py
@@ -125,7 +127,7 @@ All coordinator data keys are constants in `const.py`:
 - `ACCT_SESSION` — active charging session (may be `None`)
 - `ACCT_HOME_CRGS` — `dict[charger_id, dict]` with sub-keys: `ACCT_CHARGER_STATUS`, `ACCT_CHARGER_TECH_INFO`, `ACCT_CHARGER_CONFIG`, `ACCT_CHARGER_SCHEDULE`
 - `ACCT_PUBLIC_STATIONS` — `dict[station_id, StationInfo]`
-- `ACCT_VEHICLES` — `dict[vehicle_id, ElectricVehicle]`, only vehicles that report live state (`vehicle_state`); refreshed at most every `VEHICLE_UPDATE_INTERVAL` seconds, tracked by `ACCT_VEHICLES_UPDATED`
+- `ACCT_VEHICLES` — `dict[vehicle_id, ElectricVehicle]`, only vehicles that report live state (`vehicle_state`); refreshed on the `OPTION_VEHICLE_INTERVAL` option (not every poll) and when the charging session changes, tracked by `ACCT_VEHICLES_UPDATED`
 
 ### Adding a New Entity or Platform
 

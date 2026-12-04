@@ -284,6 +284,8 @@ VEHICLE_SENSORS = [
     ChargePointVehicleSensorEntityDescription(
         key="charge_limit",
         name="Charge Limit",
+        # Not every vehicle reports the limit that is set in the car.
+        entity_registry_enabled_default=False,
         icon="mdi:battery-charging-80",
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=PERCENTAGE,
