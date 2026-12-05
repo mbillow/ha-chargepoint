@@ -6,7 +6,7 @@ Custom integration to integrate ChargePoint with Home Assistant.
 import asyncio
 import logging
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Mapping, Optional
 
 from homeassistant.config_entries import ConfigEntry
@@ -22,6 +22,7 @@ from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
+from homeassistant.util import dt as dt_util
 from pydantic import ValidationError
 from python_chargepoint import ChargePoint
 from python_chargepoint.exceptions import (
@@ -33,6 +34,7 @@ from python_chargepoint.exceptions import (
 from python_chargepoint.session import ChargingSession
 from python_chargepoint.types import (
     Account,
+    ElectricVehicle,
     HomeChargerConfiguration,
     HomeChargerSchedule,
     HomeChargerStatus,
@@ -50,18 +52,24 @@ from .const import (
     ACCT_INFO,
     ACCT_PUBLIC_STATIONS,
     ACCT_SESSION,
+    ACCT_VEHICLES,
+    ACCT_VEHICLES_UPDATED,
     DATA_CLIENT,
     DATA_COORDINATOR,
     DOMAIN,
     ISSUE_URL,
     OPTION_POLL_INTERVAL,
     OPTION_PUBLIC_CHARGERS,
+    OPTION_VEHICLE_INTERVAL,
     PLATFORMS,
     POLL_INTERVAL_DEFAULT,
     POLL_INTERVAL_OPTIONS,
     PUBLIC_STATION_ID_PREFIX,
     TOKEN_FILE_NAME,
     USER_AGENT,
+    VEHICLE_ID_PREFIX,
+    VEHICLE_INTERVAL_DEFAULT,
+    VEHICLE_INTERVAL_OPTIONS,
     VERSION,
 )
 
@@ -264,6 +272,75 @@ async def _async_recreate_client(
         raise UpdateFailed from exc
 
 
+def _vehicle_interval(options: Mapping[str, Any]) -> int:
+    """Return the configured vehicle refresh interval in seconds (0 = off)."""
+    interval = options.get(OPTION_VEHICLE_INTERVAL, VEHICLE_INTERVAL_DEFAULT)
+    if interval not in VEHICLE_INTERVAL_OPTIONS.values():
+        return VEHICLE_INTERVAL_DEFAULT
+    return interval
+
+
+def _charging_marker(data: Optional[dict]) -> tuple[Any, Any]:
+    """Identify the current charging session and its state.
+
+    A change between two updates means a session started, ended, or moved to
+    another state (for example from charging to fully charged).
+    """
+    if not data:
+        return (None, None)
+    status = data.get(ACCT_CRG_STATUS)
+    session = data.get(ACCT_SESSION)
+    return (
+        getattr(status, "session_id", None),
+        getattr(session, "charging_state", None),
+    )
+
+
+async def _async_fetch_vehicles(
+    client: ChargePoint,
+    previous_data: Optional[dict],
+    interval: int,
+    force: bool = False,
+) -> tuple[dict[int, ElectricVehicle], Optional[datetime]]:
+    """Fetch the vehicles that are linked in the ChargePoint app (connected car).
+
+    Returns the vehicles that report live state, keyed by vehicle ID, and the
+    time they were fetched. They are refreshed at most every ``interval``
+    seconds, or right away when ``force`` is set; ``interval`` 0 turns the
+    request off. Between refreshes, and when the request fails, the last known
+    data is kept so a vehicle API problem never affects charger entities.
+    """
+    if interval <= 0:
+        return {}, None
+
+    previous: dict[int, ElectricVehicle] = (previous_data or {}).get(
+        ACCT_VEHICLES
+    ) or {}
+    updated: Optional[datetime] = (previous_data or {}).get(ACCT_VEHICLES_UPDATED)
+    now = dt_util.utcnow()
+    if (
+        not force
+        and updated is not None
+        and now - updated < timedelta(seconds=interval)
+    ):
+        return previous, updated
+
+    try:
+        vehicles = await client.get_vehicles()
+    except (CommunicationError, ValidationError):
+        _LOGGER.warning("Failed to fetch vehicles; retaining last known vehicle state")
+        return previous, updated
+
+    return (
+        {
+            vehicle.id: vehicle
+            for vehicle in vehicles
+            if vehicle.vehicle_state is not None
+        },
+        now,
+    )
+
+
 async def _async_coordinator_update(
     client: ChargePoint,
     entry: ConfigEntry,
@@ -276,6 +353,8 @@ async def _async_coordinator_update(
         ACCT_SESSION: None,
         ACCT_HOME_CRGS: {},
         ACCT_PUBLIC_STATIONS: {},
+        ACCT_VEHICLES: {},
+        ACCT_VEHICLES_UPDATED: None,
     }
     try:
         account: Account = await client.get_account()
@@ -327,6 +406,18 @@ async def _async_coordinator_update(
         data[ACCT_HOME_CRGS] = dict(zip(home_chargers, results))
 
         data[ACCT_PUBLIC_STATIONS] = await _fetch_public_stations(client, entry.options)
+
+        # Refresh vehicles early when a charging session starts, ends or changes
+        # state, so the charge level at those moments is captured.
+        charging_changed = previous_data is not None and _charging_marker(
+            previous_data
+        ) != _charging_marker(data)
+        data[ACCT_VEHICLES], data[ACCT_VEHICLES_UPDATED] = await _async_fetch_vehicles(
+            client,
+            previous_data,
+            _vehicle_interval(entry.options),
+            force=charging_changed,
+        )
 
         return data
     except (DatadomeCaptcha, InvalidSession) as exc:
@@ -591,3 +682,37 @@ class ChargePointChargerEntity(CoordinatorEntity):
     @session.setter
     def session(self, new_session: Optional[ChargingSession]):
         self.coordinator.data[ACCT_SESSION] = new_session
+
+
+class ChargePointVehicleEntity(CoordinatorEntity):
+    """Base ChargePoint connected-vehicle entity."""
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: DataUpdateCoordinator, vehicle_id: int):
+        """Initialize the ChargePoint vehicle entity."""
+        super().__init__(coordinator)
+        self.vehicle_id = vehicle_id
+        vehicle: ElectricVehicle = coordinator.data[ACCT_VEHICLES][vehicle_id]
+        make_model = f"{vehicle.make} {vehicle.model}".strip()
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"{VEHICLE_ID_PREFIX}{vehicle_id}")},
+            manufacturer=vehicle.make or None,
+            model=f"{vehicle.year} {vehicle.model}" if vehicle.year else vehicle.model,
+            name=vehicle.nickname or make_model or "Vehicle",
+        )
+
+    @property
+    def vehicle(self) -> Optional[ElectricVehicle]:
+        """The vehicle as of the last update, or None if it is no longer linked."""
+        return self.coordinator.data.get(ACCT_VEHICLES, {}).get(self.vehicle_id)
+
+    @property
+    def available(self) -> bool:
+        """Return True only while the vehicle still reports live state."""
+        vehicle = self.vehicle
+        return (
+            super().available
+            and vehicle is not None
+            and vehicle.vehicle_state is not None
+        )

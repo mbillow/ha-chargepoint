@@ -11,7 +11,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory, UnitOfTime
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfLength, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -20,15 +20,18 @@ from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
 )
+from python_chargepoint.types import VehicleState
 
-from . import ChargePointChargerEntity, ChargePointEntity
+from . import ChargePointChargerEntity, ChargePointEntity, ChargePointVehicleEntity
 from .const import (
     ACCT_HOME_CRGS,
     ACCT_PUBLIC_STATIONS,
+    ACCT_VEHICLES,
     DATA_CLIENT,
     DATA_COORDINATOR,
     DOMAIN,
     PUBLIC_STATION_ID_PREFIX,
+    VEHICLE_ID_PREFIX,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -239,6 +242,82 @@ CHARGER_SENSORS = [
 ]
 
 
+@dataclass(frozen=True)
+class ChargePointVehicleSensorEntityDescription(SensorEntityDescription):
+    """Describes a ChargePoint connected-vehicle sensor entity."""
+
+    value: Callable[[VehicleState], StateType] = field(default=lambda _: None)
+
+
+# The API reports distances in kilometres; Home Assistant converts them to the
+# unit system of the installation.
+VEHICLE_SENSORS = [
+    ChargePointVehicleSensorEntityDescription(
+        key="battery",
+        name="Battery",
+        device_class=SensorDeviceClass.BATTERY,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=0,
+        value=lambda state: state.state_of_charge,
+    ),
+    ChargePointVehicleSensorEntityDescription(
+        key="range",
+        name="Range",
+        icon="mdi:map-marker-distance",
+        device_class=SensorDeviceClass.DISTANCE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfLength.KILOMETERS,
+        suggested_display_precision=0,
+        value=lambda state: state.range_km,
+    ),
+    ChargePointVehicleSensorEntityDescription(
+        key="odometer",
+        name="Odometer",
+        icon="mdi:counter",
+        device_class=SensorDeviceClass.DISTANCE,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        native_unit_of_measurement=UnitOfLength.KILOMETERS,
+        suggested_display_precision=0,
+        value=lambda state: state.odometer_km,
+    ),
+    ChargePointVehicleSensorEntityDescription(
+        key="charge_limit",
+        name="Charge Limit",
+        # Not every vehicle reports the limit that is set in the car.
+        entity_registry_enabled_default=False,
+        icon="mdi:battery-charging-80",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=0,
+        value=lambda state: state.charge_limit,
+    ),
+]
+
+
+class ChargePointVehicleSensorEntity(SensorEntity, ChargePointVehicleEntity):
+    """Representation of a ChargePoint connected-vehicle sensor."""
+
+    entity_description: ChargePointVehicleSensorEntityDescription  # type: ignore[assignment]
+
+    def __init__(
+        self,
+        coordinator: DataUpdateCoordinator,
+        description: ChargePointVehicleSensorEntityDescription,
+        vehicle_id: int,
+    ) -> None:
+        super().__init__(coordinator, vehicle_id)
+        self.entity_description = description
+        self._attr_unique_id = f"{VEHICLE_ID_PREFIX}{vehicle_id}_{description.key}"
+
+    @property
+    def native_value(self) -> StateType:
+        vehicle = self.vehicle
+        if vehicle is None or vehicle.vehicle_state is None:
+            return None
+        return self.entity_description.value(vehicle.vehicle_state)
+
+
 class ChargePointPublicStationSensor(CoordinatorEntity, SensorEntity):
     """Base class for diagnostic sensors on a tracked public station."""
 
@@ -325,5 +404,13 @@ async def async_setup_entry(
                 ChargePointPublicOpenStatusSensor(coordinator, device_id),
             ]
         )
+
+    for vehicle_id in coordinator.data.get(ACCT_VEHICLES, {}).keys():
+        for vehicle_description in VEHICLE_SENSORS:
+            entities.append(
+                ChargePointVehicleSensorEntity(
+                    coordinator, vehicle_description, vehicle_id
+                )
+            )
 
     async_add_entities(entities)

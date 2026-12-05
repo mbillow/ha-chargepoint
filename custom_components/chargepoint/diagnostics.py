@@ -15,6 +15,7 @@ from .const import (
     ACCT_INFO,
     ACCT_PUBLIC_STATIONS,
     ACCT_SESSION,
+    ACCT_VEHICLES,
     CONF_COULOMB_TOKEN,
     DATA_COORDINATOR,
     DOMAIN,
@@ -43,6 +44,8 @@ TO_REDACT = {
     "given_name",
     "family_name",
     "ccLastFour",
+    "nickname",
+    "vehicle_id",
     CONF_USERNAME,
     CONF_PASSWORD,
     CONF_ACCESS_TOKEN,
@@ -76,6 +79,11 @@ async def async_get_config_entry_diagnostics(
     public_stations = {
         str(device_id): _serialize(info)
         for device_id, info in data.get(ACCT_PUBLIC_STATIONS, {}).items()
+    }
+
+    vehicles = {
+        str(vehicle_id): _serialize(vehicle)
+        for vehicle_id, vehicle in data.get(ACCT_VEHICLES, {}).items()
     }
 
     entity_registry = er.async_get(hass)
@@ -113,6 +121,7 @@ async def async_get_config_entry_diagnostics(
             "charging_session": _serialize(data.get(ACCT_SESSION)),
             "home_chargers": home_chargers,
             "public_stations": public_stations,
+            "vehicles": vehicles,
             "entities": entities,
         },
         TO_REDACT,

@@ -18,6 +18,7 @@ custom_components/chargepoint/   # All integration source code
     manifest.json                # HA integration metadata, dependency declarations
     binary_sensor.py             # public station availability
     button.py                    # start/stop charging, restart charger
+    device_tracker.py            # last parked location of a connected vehicle
     number.py                    # LED brightness
     select.py                    # amperage limit
     sensor.py                    # account balance, session metrics
@@ -31,6 +32,7 @@ tests/
     test_binary_sensor.py
     test_button.py
     test_config_flow.py
+    test_device_tracker.py
     test_number.py
     test_select.py
     test_sensor.py
@@ -83,10 +85,11 @@ HA will be available at `http://127.0.0.1:8123`. The integration source is bind-
 
 ### Base Classes
 
-Every entity inherits from one of two base classes defined in `__init__.py`:
+Every entity inherits from one of three base classes defined in `__init__.py`:
 
 - `ChargePointEntity(CoordinatorEntity)` — for account-level entities (e.g. account balance)
 - `ChargePointChargerEntity(CoordinatorEntity)` — for per-charger entities
+- `ChargePointVehicleEntity(CoordinatorEntity)` — for entities of a vehicle linked in the ChargePoint app
 
 Platform entities then mix in the HA platform base, e.g.:
 
@@ -111,6 +114,7 @@ class ChargePointSensorEntityDescription(SensorEntityDescription):
 - Account-level: `{user_id}_{description.key}`
 - Charger-level: `{charger_id}_{description.key}`
 - Public station: `public_{station_id}_{description.key}` — the `public_` prefix is significant; it drives entity ID migration logic in `_migrate_public_entity_ids()`.
+- Connected vehicle: `vehicle_{vehicle_id}_{description.key}`
 
 Do not change the unique ID format for existing entities — it will break entity registry entries for existing users.
 
@@ -123,12 +127,13 @@ All coordinator data keys are constants in `const.py`:
 - `ACCT_SESSION` — active charging session (may be `None`)
 - `ACCT_HOME_CRGS` — `dict[charger_id, dict]` with sub-keys: `ACCT_CHARGER_STATUS`, `ACCT_CHARGER_TECH_INFO`, `ACCT_CHARGER_CONFIG`, `ACCT_CHARGER_SCHEDULE`
 - `ACCT_PUBLIC_STATIONS` — `dict[station_id, StationInfo]`
+- `ACCT_VEHICLES` — `dict[vehicle_id, ElectricVehicle]`, only vehicles that report live state (`vehicle_state`); refreshed on the `OPTION_VEHICLE_INTERVAL` option (not every poll) and when the charging session changes, tracked by `ACCT_VEHICLES_UPDATED`
 
 ### Adding a New Entity or Platform
 
 1. Add the platform to `PLATFORMS` in `const.py` and add the file.
 2. Define an entity description dataclass and a list of descriptions.
-3. Inherit from the correct base class (`ChargePointEntity` or `ChargePointChargerEntity`) and the HA platform mixin.
+3. Inherit from the correct base class (`ChargePointEntity`, `ChargePointChargerEntity` or `ChargePointVehicleEntity`) and the HA platform mixin.
 4. Implement `async_setup_entry` to create and register entities via `async_add_entities`.
 5. Add tests in `tests/test_<platform>.py` using the fixtures from `tests/conftest.py`.
 6. If the entity is for a new charger feature, ensure the coordinator fetches it in `__init__.py`.

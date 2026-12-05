@@ -38,6 +38,8 @@ USER_ID = 12345
 USERNAME = "test@example.com"
 COULOMB_TOKEN = "test-coulomb-token-abc123"
 
+VEHICLE_ID = 4242
+
 PUBLIC_STATION_ID = 124429
 PUBLIC_STATION_ID_2 = 567890
 
@@ -162,6 +164,30 @@ def make_mock_map_station(
     return station
 
 
+def make_mock_vehicle(*, linked=True, nickname="Testmobile"):
+    """Return a MagicMock shaped like ElectricVehicle.
+
+    A vehicle that is not linked in the ChargePoint app has no vehicle_state.
+    """
+    vehicle = MagicMock()
+    vehicle.id = VEHICLE_ID
+    vehicle.make = "Pytest"
+    vehicle.model = "Test"
+    vehicle.year = 2021
+    vehicle.nickname = nickname
+    vehicle.integration_source = "SMART_CAR" if linked else ""
+    if linked:
+        vehicle.vehicle_state.state_of_charge = 57.0
+        vehicle.vehicle_state.range_km = 185.0
+        vehicle.vehicle_state.odometer_km = 129634.0
+        vehicle.vehicle_state.charge_limit = 100.0
+        vehicle.vehicle_state.location.latitude = 12.5
+        vehicle.vehicle_state.location.longitude = -45.25
+    else:
+        vehicle.vehicle_state = None
+    return vehicle
+
+
 def make_mock_user_charging_status():
     status = MagicMock()
     status.session_id = 99999
@@ -251,6 +277,7 @@ def make_mock_client():
     client.set_led_brightness = AsyncMock()
     client.restart_home_charger = AsyncMock()
     client.start_charging_session = AsyncMock(return_value=make_mock_session())
+    client.get_vehicles = AsyncMock(return_value=[])
     client.close = AsyncMock()
     return client
 
@@ -268,6 +295,13 @@ def mock_client_with_session(mock_client):
         return_value=make_mock_user_charging_status()
     )
     mock_client.get_charging_session = AsyncMock(return_value=make_mock_session())
+    return mock_client
+
+
+@pytest.fixture
+def mock_client_with_vehicle(mock_client):
+    """A mock client whose account has one vehicle linked in the ChargePoint app."""
+    mock_client.get_vehicles = AsyncMock(return_value=[make_mock_vehicle()])
     return mock_client
 
 
@@ -379,6 +413,20 @@ async def setup_integration_with_session(hass, config_entry, mock_client_with_se
         "custom_components.chargepoint.ChargePoint.create",
         new_callable=AsyncMock,
         return_value=mock_client_with_session,
+    ):
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+    return config_entry
+
+
+@pytest.fixture
+async def setup_integration_with_vehicle(hass, config_entry, mock_client_with_vehicle):
+    """Set up the integration with one connected vehicle."""
+    with patch(
+        "custom_components.chargepoint.ChargePoint.create",
+        new_callable=AsyncMock,
+        return_value=mock_client_with_vehicle,
     ):
         config_entry.add_to_hass(hass)
         await hass.config_entries.async_setup(config_entry.entry_id)
