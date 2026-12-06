@@ -89,11 +89,21 @@ def make_mock_charger_config(
     return config
 
 
-def make_mock_session(*, state="IN_USE", device_id=CHARGER_ID):
+def make_mock_session(
+    *,
+    state="IN_USE",
+    device_id=CHARGER_ID,
+    state_reason=None,
+    start_time=None,
+    vehicle_info=None,
+):
     session = MagicMock()
     session.session_id = 99999
     session.device_id = device_id
     session.charging_state = state
+    session.state_reason = state_reason
+    session.start_time = start_time
+    session.vehicle_info = vehicle_info
     session.charging_time = 3_600_000  # 1 hour in milliseconds
     session.power_kw = 7.2
     session.energy_kwh = 7.2

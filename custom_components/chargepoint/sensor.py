@@ -21,6 +21,8 @@ from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
 )
 
+from python_chargepoint.session import ChargingSession
+
 from . import ChargePointChargerEntity, ChargePointEntity
 from .const import (
     ACCT_HOME_CRGS,
@@ -41,6 +43,28 @@ class ChargePointSensorEntityDescription(SensorEntityDescription):
     name_suffix: str = ""
     value: Callable[..., StateType] = field(default=lambda _: None)
     unit: Optional[Callable[..., StateType]] = None
+    attributes: Optional[Callable[..., dict[str, Any]]] = None
+
+
+def _session_state_attributes(session: Optional[ChargingSession]) -> dict[str, Any]:
+    """Return extra state attributes for an active charging session."""
+    if not session:
+        return {}
+    attrs: dict[str, Any] = {
+        "session_id": session.session_id,
+        "start_time": session.start_time.isoformat() if session.start_time else None,
+        "state_reason": getattr(session, "state_reason", None),
+    }
+    if session.vehicle_info:
+        parts = [
+            str(session.vehicle_info.year) if session.vehicle_info.year else "",
+            session.vehicle_info.make,
+            session.vehicle_info.model,
+        ]
+        vehicle = " ".join(p for p in parts if p)
+        if vehicle:
+            attrs["vehicle"] = vehicle
+    return attrs
 
 
 class ChargePointSensorEntity(SensorEntity, ChargePointEntity):
@@ -64,6 +88,12 @@ class ChargePointSensorEntity(SensorEntity, ChargePointEntity):
     def native_value(self):
         return self.entity_description.value(self)
 
+    @property
+    def extra_state_attributes(self) -> Optional[dict[str, Any]]:
+        if attrs_fn := self.entity_description.attributes:
+            return attrs_fn(self)
+        return None
+
 
 class ChargePointChargerSensorEntity(SensorEntity, ChargePointChargerEntity):
     """Representation of a ChargePoint Charging Device Sensor."""
@@ -86,6 +116,12 @@ class ChargePointChargerSensorEntity(SensorEntity, ChargePointChargerEntity):
     def native_value(self):
         return self.entity_description.value(self)
 
+    @property
+    def extra_state_attributes(self) -> Optional[dict[str, Any]]:
+        if attrs_fn := self.entity_description.attributes:
+            return attrs_fn(self)
+        return None
+
 
 ACCOUNT_SENSORS = [
     ChargePointSensorEntityDescription(
@@ -106,6 +142,7 @@ ACCOUNT_SENSORS = [
             if entity.session
             else "Not Charging"
         ),
+        attributes=lambda entity: _session_state_attributes(entity.session),
     ),
     ChargePointSensorEntityDescription(
         key="session_power_kw",
@@ -174,6 +211,7 @@ CHARGER_SENSORS = [
             if entity.session
             else "Not Charging"
         ),
+        attributes=lambda entity: _session_state_attributes(entity.session),
     ),
     ChargePointSensorEntityDescription(
         key="session_charging_time",
