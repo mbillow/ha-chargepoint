@@ -20,9 +20,15 @@ from .const import (
     DOMAIN,
     VERSION,
 )
+from .renewable_auth import WEB_AUTH
 
 TO_REDACT = {
     "email",
+    WEB_AUTH,
+    "auth-session",
+    "coulomb_sess",
+    "IDENTITYSID",
+    "ci_ui_session",
     "phone",
     "account_number",
     "mac_address",
