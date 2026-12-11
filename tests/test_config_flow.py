@@ -8,6 +8,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.chargepoint.config_flow import (
+    LEGACY,
     _login_with_password,
     _login_with_token,
 )
@@ -58,13 +59,23 @@ async def test_login_helpers_pass_integration_user_agent():
 # ---------------------------------------------------------------------------
 
 
-async def test_user_step_shows_form(hass):
+async def _start_user_flow(hass, method=LEGACY):
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
-    assert result["type"] == FlowResultType.FORM
+    assert result["type"] == FlowResultType.MENU
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input={"next_step_id": method}
+    )
+
+
+async def test_user_step_shows_menu(hass):
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    assert result["type"] == FlowResultType.MENU
     assert result["step_id"] == "user"
-    assert result["errors"] == {}
+    assert result["menu_options"] == ["web_email", "web_password", "legacy"]
 
 
 async def test_user_step_success(hass):
@@ -72,9 +83,7 @@ async def test_user_step_success(hass):
         "custom_components.chargepoint.config_flow._login_with_password",
         new=AsyncMock(return_value=(COULOMB_TOKEN, None, None)),
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_user_flow(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             user_input={"username": USERNAME, "password": "secret"},
@@ -91,9 +100,7 @@ async def test_user_step_invalid_credentials(hass):
         "custom_components.chargepoint.config_flow._login_with_password",
         new=AsyncMock(return_value=(None, "invalid_credentials", None)),
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_user_flow(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             user_input={"username": USERNAME, "password": "wrong"},
@@ -108,9 +115,7 @@ async def test_user_step_communication_error(hass):
         "custom_components.chargepoint.config_flow._login_with_password",
         new=AsyncMock(return_value=(None, "unknown_error", None)),
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_user_flow(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             user_input={"username": USERNAME, "password": "secret"},
@@ -126,9 +131,7 @@ async def test_user_step_captcha_redirects_to_captcha_token_step(hass):
         "custom_components.chargepoint.config_flow._login_with_password",
         new=AsyncMock(return_value=(None, "captcha", captcha_url)),
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_user_flow(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             user_input={"username": USERNAME, "password": "secret"},
@@ -151,9 +154,7 @@ async def test_user_step_aborts_if_already_configured(hass):
         "custom_components.chargepoint.config_flow._login_with_password",
         new=AsyncMock(return_value=(COULOMB_TOKEN, None, None)),
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_user_flow(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             user_input={"username": USERNAME, "password": "secret"},
@@ -174,9 +175,7 @@ async def test_captcha_token_step_success(hass):
         "custom_components.chargepoint.config_flow._login_with_password",
         new=AsyncMock(return_value=(None, "captcha", captcha_url)),
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_user_flow(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             user_input={"username": USERNAME, "password": "secret"},
@@ -203,9 +202,7 @@ async def test_captcha_token_step_invalid_token(hass):
         "custom_components.chargepoint.config_flow._login_with_password",
         new=AsyncMock(return_value=(None, "captcha", captcha_url)),
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_user_flow(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             user_input={"username": USERNAME, "password": "secret"},
@@ -231,9 +228,7 @@ async def test_captcha_token_step_empty_token(hass):
         "custom_components.chargepoint.config_flow._login_with_password",
         new=AsyncMock(return_value=(None, "captcha", captcha_url)),
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_user_flow(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             user_input={"username": USERNAME, "password": "secret"},
@@ -356,7 +351,19 @@ async def test_login_with_token_invalid_session(hass):
 # ---------------------------------------------------------------------------
 
 
-async def test_reauth_confirm_shows_form(hass):
+async def _start_reauth_flow(hass, entry, method=LEGACY):
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_REAUTH, "entry_id": entry.entry_id},
+        data=entry.data,
+    )
+    assert result["type"] == FlowResultType.MENU
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input={"next_step_id": method}
+    )
+
+
+async def test_reauth_confirm_shows_menu(hass):
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={CONF_USERNAME: USERNAME, CONF_ACCESS_TOKEN: COULOMB_TOKEN},
@@ -369,8 +376,9 @@ async def test_reauth_confirm_shows_form(hass):
         context={"source": config_entries.SOURCE_REAUTH, "entry_id": entry.entry_id},
         data=entry.data,
     )
-    assert result["type"] == FlowResultType.FORM
+    assert result["type"] == FlowResultType.MENU
     assert result["step_id"] == "reauth_confirm"
+    assert result["menu_options"] == ["web_email", "web_password", "legacy"]
 
 
 async def test_reauth_confirm_success(hass):
@@ -385,15 +393,11 @@ async def test_reauth_confirm_success(hass):
     with patch(
         "custom_components.chargepoint.config_flow._login_with_password",
         new=AsyncMock(return_value=(new_token, None, None)),
-    ), patch("homeassistant.config_entries.ConfigEntries.async_reload"):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN,
-            context={
-                "source": config_entries.SOURCE_REAUTH,
-                "entry_id": entry.entry_id,
-            },
-            data=entry.data,
-        )
+    ), patch(
+        "homeassistant.config_entries.ConfigEntries.async_reload",
+        new=AsyncMock(return_value=True),
+    ):
+        result = await _start_reauth_flow(hass, entry)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             user_input={"password": "new-secret"},
@@ -416,20 +420,14 @@ async def test_reauth_confirm_invalid_credentials(hass):
         "custom_components.chargepoint.config_flow._login_with_password",
         new=AsyncMock(return_value=(None, "invalid_credentials", None)),
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN,
-            context={
-                "source": config_entries.SOURCE_REAUTH,
-                "entry_id": entry.entry_id,
-            },
-            data=entry.data,
-        )
+        result = await _start_reauth_flow(hass, entry)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             user_input={"password": "wrong"},
         )
 
     assert result["type"] == FlowResultType.FORM
+    assert result["step_id"] == LEGACY
     assert result["errors"] == {"base": "invalid_credentials"}
 
 
@@ -446,14 +444,7 @@ async def test_reauth_confirm_captcha_redirects_to_captcha_token_step(hass):
         "custom_components.chargepoint.config_flow._login_with_password",
         new=AsyncMock(return_value=(None, "captcha", captcha_url)),
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN,
-            context={
-                "source": config_entries.SOURCE_REAUTH,
-                "entry_id": entry.entry_id,
-            },
-            data=entry.data,
-        )
+        result = await _start_reauth_flow(hass, entry)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             user_input={"password": "secret"},

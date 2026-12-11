@@ -10,8 +10,13 @@ from datetime import timedelta
 from typing import Any, Mapping, Optional
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_ACCESS_TOKEN, CONF_PASSWORD, CONF_USERNAME
-from homeassistant.core import HomeAssistant
+from homeassistant.const import (
+    CONF_ACCESS_TOKEN,
+    CONF_PASSWORD,
+    CONF_USERNAME,
+    EVENT_HOMEASSISTANT_STOP,
+)
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
@@ -39,6 +44,7 @@ from python_chargepoint.types import (
     HomeChargerTechnicalInfo,
     UserChargingStatus,
 )
+from python_chargepoint.web_auth import RenewalRequired, RenewalUnavailable
 
 from .const import (
     ACCT_CHARGER_CONFIG,
@@ -64,9 +70,9 @@ from .const import (
     USER_AGENT,
     VERSION,
 )
+from .renewable_auth import WEB_AUTH, credential_store, web_renewal_config
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
 
@@ -329,6 +335,10 @@ async def _async_coordinator_update(
         data[ACCT_PUBLIC_STATIONS] = await _fetch_public_stations(client, entry.options)
 
         return data
+    except RenewalRequired as exc:
+        raise ConfigEntryAuthFailed(str(exc)) from exc
+    except RenewalUnavailable as exc:
+        raise UpdateFailed(str(exc)) from exc
     except (DatadomeCaptcha, InvalidSession) as exc:
         _LOGGER.error(
             "ChargePoint session is invalid or blocked by Datadome captcha. "
@@ -343,6 +353,43 @@ async def _async_coordinator_update(
 async def async_setup(hass: HomeAssistant, entry: ConfigEntry):
     """Disallow configuration via YAML"""
     return True
+
+
+async def _async_setup_client(
+    hass: HomeAssistant, entry: ConfigEntry, username: str, coulomb_token: str
+) -> ChargePoint:
+    try:
+        if WEB_AUTH in entry.data:
+            client = await ChargePoint.create(
+                username,
+                user_agent=USER_AGENT,
+                web_renewal=await web_renewal_config(hass, entry),
+            )
+        else:
+            client = await ChargePoint.create(
+                username, coulomb_token=coulomb_token, user_agent=USER_AGENT
+            )
+    except RenewalRequired as exc:
+        raise ConfigEntryAuthFailed(str(exc)) from exc
+    except RenewalUnavailable as exc:
+        raise ConfigEntryNotReady(str(exc)) from exc
+    except DatadomeCaptcha:
+        _LOGGER.error(
+            "Datadome bot-protection captcha triggered during ChargePoint setup. "
+            "Reauthentication required."
+        )
+        raise ConfigEntryAuthFailed("Datadome captcha required — please reauthenticate")
+    except InvalidSession:
+        _LOGGER.error("ChargePoint coulomb token is invalid or expired")
+        raise ConfigEntryAuthFailed("Session expired — please reauthenticate")
+    except LoginError as exc:
+        _LOGGER.error("Failed to authenticate to ChargePoint")
+        raise ConfigEntryAuthFailed(exc) from exc
+    except CommunicationError as exc:
+        _LOGGER.error("Failed to communicate with ChargePoint during setup")
+        raise ConfigEntryNotReady from exc
+
+    return client
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
@@ -361,28 +408,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     # Cleanup the old session token from disk, we only store it in the ConfigEntry now.
     await hass.async_add_executor_job(remove_session_token_from_disk, hass)
 
-    try:
-        client: ChargePoint = await ChargePoint.create(
-            username,
-            coulomb_token=coulomb_token,
-            user_agent=USER_AGENT,
-        )
-    except DatadomeCaptcha:
-        _LOGGER.error(
-            "Datadome bot-protection captcha triggered during ChargePoint setup. "
-            "Reauthentication required."
-        )
-        raise ConfigEntryAuthFailed("Datadome captcha required — please reauthenticate")
-    except InvalidSession:
-        _LOGGER.error("ChargePoint coulomb token is invalid or expired")
-        raise ConfigEntryAuthFailed("Session expired — please reauthenticate")
-    except LoginError as exc:
-        _LOGGER.error("Failed to authenticate to ChargePoint")
-        raise ConfigEntryAuthFailed(exc) from exc
-    except CommunicationError as exc:
-        _LOGGER.error("Failed to communicate with ChargePoint during setup")
-        raise ConfigEntryNotReady from exc
-
+    web_enabled = WEB_AUTH in entry.data
+    client = await _async_setup_client(hass, entry, username, coulomb_token)
     hass.data.setdefault(DOMAIN, {})
 
     async def async_update_data():
@@ -390,6 +417,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         try:
             data = await _async_coordinator_update(client, entry, coordinator.data)
         except RuntimeError:
+            if web_enabled:
+                raise
             # The library raises RuntimeError("Must login to use ChargePoint API")
             # when the coulomb_sess cookie has expired from the aiohttp cookie jar.
             # Attempt to recover automatically using the stored token before
@@ -404,7 +433,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
         current_token = entry.data.get(CONF_ACCESS_TOKEN)
         fresh_token = client.coulomb_token
-        if fresh_token and fresh_token != current_token:
+        if not web_enabled and fresh_token and fresh_token != current_token:
             _LOGGER.debug("Persisting refreshed coulomb_sess token to config entry")
             hass.config_entries.async_update_entry(
                 entry, data={**entry.data, CONF_ACCESS_TOKEN: fresh_token}
@@ -433,7 +462,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         DATA_COORDINATOR: coordinator,
     }
 
-    # Fetch initial data so we have data when entities subscribe
+    try:
+        await _async_finish_entry_setup(hass, entry, coordinator)
+    except BaseException:
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+        await client.close()
+        raise
+
+    if web_enabled:
+
+        async def close_on_stop(_event: Event) -> None:
+            await client.close()
+
+        entry.async_on_unload(
+            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, close_on_stop)
+        )
+
+    return True
+
+
+async def _async_finish_entry_setup(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: DataUpdateCoordinator
+) -> None:
     await coordinator.async_config_entry_first_refresh()
 
     # Back-fill name2 for existing tracked public stations from live StationInfo data.
@@ -459,10 +509,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     # Migrate public station entity IDs from name-based slugs to ID-based slugs.
     _migrate_public_entity_ids(hass, entry)
 
-    # Setup components
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-    return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -475,6 +522,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await client.close()
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete private Web credentials with the config entry."""
+    if key := entry.data.get(WEB_AUTH):
+        await credential_store(hass, key).async_remove()
 
 
 class ChargePointEntity(CoordinatorEntity):
