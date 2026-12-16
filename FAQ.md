@@ -2,6 +2,10 @@
 
 ## Authentication
 
+### How do I enable renewable Web sign-in?
+
+Choose **Sign in with a ChargePoint email code** during setup or Repair. Enter the email address on your account, even if the existing integration is saved with a different username. You can also choose **Sign in with a Web password** for one-time enrollment. Home Assistant saves the Web session credentials in a private local file. Keep backups containing that file private. A long outage can expire the Web sign-in and require Repair.
+
 ### Why am I seeing "Bot Protection Detected" during setup?
 
 ChargePoint uses a bot protection service called Datadome that can block automated logins, including the ones this integration uses. When this happens, you can bypass it by providing a session token directly instead of your password. This method is also more reliable long-term since session tokens are less likely to be challenged.

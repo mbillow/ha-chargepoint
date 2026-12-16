@@ -3,8 +3,10 @@
 import asyncio
 import logging
 import math
-from collections import OrderedDict
+import re
+from time import time
 from typing import Any, Mapping, Tuple
+from uuid import uuid4
 
 import voluptuous as vol
 from homeassistant.config_entries import (
@@ -16,7 +18,12 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_ACCESS_TOKEN, CONF_USERNAME
 from homeassistant.core import callback
-from homeassistant.helpers.selector import selector
+from homeassistant.helpers.selector import (
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+    selector,
+)
 from python_chargepoint import ChargePoint
 from python_chargepoint.exceptions import (
     CommunicationError,
@@ -26,6 +33,15 @@ from python_chargepoint.exceptions import (
 )
 from python_chargepoint.global_config import ZoomBounds
 from python_chargepoint.types import MapStation
+from python_chargepoint.web_auth import (
+    RenewalError,
+    RenewalRateLimited,
+    WebOtpChallenge,
+    WebSessionState,
+    begin_web_email_otp,
+    enroll_web_with_password,
+    finish_web_email_otp,
+)
 
 from .const import (
     CONF_COULOMB_TOKEN,
@@ -37,23 +53,43 @@ from .const import (
     POLL_INTERVAL_OPTIONS,
     USER_AGENT,
 )
+from .renewable_auth import (
+    WEB_AUTH,
+    credential_store,
+    expected_account_id,
+    retry_at,
+    save_credentials,
+)
 
 _LOGGER = logging.getLogger(__name__)
+LEGACY = "legacy"
+WEB_EMAIL = "web_email"
+WEB_PASSWORD = "web_password"
+EMAIL = "email"
+CODE = "code"
+CONFIRM_ACCOUNT = "confirm_account"
 
 
-def _login_schema(username: str = "") -> vol.Schema:
-    return vol.Schema(
-        OrderedDict(
-            [
-                (vol.Required(CONF_USERNAME, default=username), str),
-                (vol.Required("password", default=""), str),
-            ]
-        )
+def _email_schema(*, email: str, confirm_account: bool = False) -> vol.Schema:
+    """Build a credential form containing only fields for the selected method."""
+    fields: dict[Any, Any] = {vol.Required(EMAIL, default=email): str}
+    if confirm_account:
+        fields[vol.Optional(CONFIRM_ACCOUNT, default=False)] = bool
+    return vol.Schema(fields)
+
+
+def _password_schema(
+    *, username: str | None, confirm_account: bool = False
+) -> vol.Schema:
+    fields: dict[Any, Any] = {}
+    if username is not None:
+        fields[vol.Required(CONF_USERNAME, default=username)] = str
+    fields[vol.Required("password")] = TextSelector(
+        TextSelectorConfig(type=TextSelectorType.PASSWORD)
     )
-
-
-def _reauth_schema() -> vol.Schema:
-    return vol.Schema({vol.Required("password", default=""): str})
+    if confirm_account:
+        fields[vol.Optional(CONFIRM_ACCOUNT, default=False)] = bool
+    return vol.Schema(fields)
 
 
 def _captcha_token_schema() -> vol.Schema:
@@ -155,6 +191,10 @@ class ChargePointFlowHandler(ConfigFlow, domain=DOMAIN):
         self._reauth_entry: ConfigEntry | None = None
         self._username: str | None = None
         self._captcha_url: str | None = None
+        self._web_challenge: WebOtpChallenge | None = None
+        self._web_expected: int | None = None
+        self._web_retry_at = 0.0
+        self._web_streak = 0
 
     @staticmethod
     @callback
@@ -162,40 +202,254 @@ class ChargePointFlowHandler(ConfigFlow, domain=DOMAIN):
         """Create the options flow."""
         return OptionsFlowHandler()
 
+    async def _finish_sign_in(
+        self, token: str | None = None, web_id: str | None = None
+    ):
+        assert self._username is not None
+        entry = self._reauth_entry
+        data: dict[str, Any] = (
+            dict(entry.data) if entry is not None else {CONF_USERNAME: self._username}
+        )
+        previous = data.pop(WEB_AUTH, None)
+        if web_id is not None:
+            data.pop(CONF_ACCESS_TOKEN, None)
+            data[WEB_AUTH] = web_id
+        else:
+            data[CONF_ACCESS_TOKEN] = token
+        if entry is None:
+            return self.async_create_entry(title=self._username, data=data)
+        self.hass.config_entries.async_update_entry(entry, data=data)
+        if not await self.hass.config_entries.async_reload(entry.entry_id):
+            return self.async_abort(reason="reauth_reload_failed")
+        if previous is not None and previous != web_id:
+            await credential_store(self.hass, previous).async_remove()
+        return self.async_abort(reason="reauth_successful")
+
+    async def _save_web_sign_in(self, state: WebSessionState):
+        web_id = str(uuid4())
+        await save_credentials(
+            self.hass, credential_store(self.hass, web_id), {"state": state.to_dict()}
+        )
+        return await self._finish_sign_in(web_id=web_id)
+
+    def _web_limit(self, error: RenewalRateLimited) -> str:
+        self._web_retry_at = retry_at(error.retry_after, self._web_streak)
+        self._web_streak += 1
+        return "web_rate_limited"
+
+    async def _begin_web_sign_in(self, method: str, user_input: dict[str, Any]):
+        assert self._username is not None
+        if self._web_retry_at > time():
+            return None, "web_rate_limited"
+        entry = self._reauth_entry
+        if entry is not None and (web_id := entry.data.get(WEB_AUTH)):
+            saved = await credential_store(self.hass, web_id).async_load() or {}
+            if saved.get("retry_at", 0) > time():
+                return None, "web_rate_limited"
+        self._web_expected = (
+            await expected_account_id(self.hass, entry) if entry else None
+        )
+        if (
+            entry is not None
+            and self._web_expected is None
+            and not user_input.get(CONFIRM_ACCOUNT)
+        ):
+            return None, "web_confirm_account"
+        email = user_input.get(EMAIL, "").strip() or self._username
+        login_username = user_input.get(CONF_USERNAME, "").strip() or self._username
+        password = user_input.get("password", "")
+        if method == WEB_EMAIL and re.fullmatch(r"[^@\s]+@[^@\s]+", email) is None:
+            return None, "web_email_required"
+        if method == WEB_PASSWORD and (not login_username or not password):
+            return None, "invalid_credentials"
+        state: WebSessionState | None = None
+        try:
+            client = await ChargePoint.create(
+                login_username if method == WEB_PASSWORD else self._username,
+                user_agent=USER_AGENT,
+            )
+            try:
+                if method == WEB_EMAIL:
+                    self._web_challenge = await begin_web_email_otp(client, email)
+                else:
+                    state = await enroll_web_with_password(
+                        client,
+                        login_username,
+                        password,
+                        expected_account_id=self._web_expected,
+                    )
+            finally:
+                await client.close()
+            if state is not None:
+                return await self._save_web_sign_in(state), None
+            return await self.async_step_web_code(), None
+        except RenewalRateLimited as error:
+            return None, self._web_limit(error)
+        except LoginError:
+            return None, "web_password_rejected"
+        except (RenewalError, CommunicationError, DatadomeCaptcha):
+            return None, "web_unavailable"
+
+    async def async_step_web_code(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Complete Web sign-in with the emailed code."""
+        errors = {}
+        if user_input is not None:
+            assert self._username is not None and self._web_challenge is not None
+            if self._web_retry_at > time():
+                errors["base"] = "web_rate_limited"
+            else:
+                try:
+                    client = await ChargePoint.create(
+                        self._username, user_agent=USER_AGENT
+                    )
+                    try:
+                        state = await finish_web_email_otp(
+                            client,
+                            self._web_challenge,
+                            user_input[CODE].strip(),
+                            expected_account_id=self._web_expected,
+                        )
+                    finally:
+                        await client.close()
+                    return await self._save_web_sign_in(state)
+                except RenewalRateLimited as error:
+                    errors["base"] = self._web_limit(error)
+                except LoginError:
+                    errors["base"] = "web_invalid_code"
+                except (RenewalError, CommunicationError, DatadomeCaptcha):
+                    errors["base"] = "web_unavailable"
+        return self.async_show_form(
+            step_id="web_code",
+            data_schema=vol.Schema({vol.Required(CODE): str}),
+            errors=errors,
+        )
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Handle initial setup: ask for username and password."""
-        username = ""
+        """Choose a sign-in method."""
+        return self.async_show_menu(
+            step_id="user", menu_options=[WEB_EMAIL, WEB_PASSWORD, LEGACY]
+        )
+
+    async def _async_web_form(
+        self, method: str, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        """Handle Web email-code or password sign-in from its dedicated form."""
+        entry = self._reauth_entry
         errors = {}
-
+        email = ""
+        typed_username = ""
         if user_input is not None:
-            username = user_input[CONF_USERNAME]
-            password = user_input["password"]
-
-            await self.async_set_unique_id(username)
-            self._abort_if_unique_id_configured()
-
-            token, error, captcha_url = await _login_with_password(username, password)
-
-            if captcha_url:
-                self._username = username
-                self._captcha_url = captcha_url
-                return await self.async_step_captcha_token()
-
-            if error:
-                errors["base"] = error
+            if method == WEB_EMAIL:
+                email = user_input[EMAIL].strip()
+                if re.fullmatch(r"[^@\s]+@[^@\s]+", email) is None:
+                    errors["base"] = "web_email_required"
+                else:
+                    if entry is None:
+                        self._username = email
+                        await self.async_set_unique_id(self._username)
+                        self._abort_if_unique_id_configured()
+                    result, error = await self._begin_web_sign_in(method, user_input)
+                    if result is not None:
+                        return result
+                    if error:
+                        errors["base"] = error
             else:
-                return self.async_create_entry(
-                    title=username,
-                    data={CONF_USERNAME: username, CONF_ACCESS_TOKEN: token},
-                )
+                typed_username = user_input[CONF_USERNAME].strip()
+                if not typed_username:
+                    errors["base"] = "invalid_credentials"
+                elif entry is None:
+                    self._username = typed_username
+                    await self.async_set_unique_id(self._username)
+                    self._abort_if_unique_id_configured()
+                if not errors:
+                    result, error = await self._begin_web_sign_in(method, user_input)
+                    if result is not None:
+                        return result
+                    if error:
+                        errors["base"] = error
 
+        known_account = self._web_expected
+        if known_account is None and entry is not None:
+            known_account = await expected_account_id(self.hass, entry)
+        if method == WEB_EMAIL:
+            default_email = email or (
+                self._username
+                if entry
+                and self._username
+                and re.fullmatch(r"[^@\s]+@[^@\s]+", self._username)
+                else ""
+            )
+            schema = _email_schema(
+                email=default_email,
+                confirm_account=entry is not None and known_account is None,
+            )
+        else:
+            schema = _password_schema(
+                username=typed_username or self._username or "",
+                confirm_account=entry is not None and known_account is None,
+            )
+        account_context = (
+            f" This entry is saved as {self._username}."
+            if entry and self._username
+            else ""
+        )
         return self.async_show_form(
-            step_id="user",
-            data_schema=_login_schema(username),
+            step_id=method,
+            data_schema=schema,
+            description_placeholders={"account_context": account_context},
             errors=errors,
         )
+
+    async def async_step_web_email(self, user_input=None):
+        return await self._async_web_form(WEB_EMAIL, user_input)
+
+    async def async_step_web_password(self, user_input=None):
+        return await self._async_web_form(WEB_PASSWORD, user_input)
+
+    async def _async_legacy_form(
+        self, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        """Handle legacy SSO with its own username/password form."""
+        entry = self._reauth_entry
+        errors = {}
+        if user_input is not None:
+            username = self._username if entry else user_input[CONF_USERNAME].strip()
+            self._username = username
+            if not username:
+                errors["base"] = "invalid_credentials"
+            else:
+                if entry is None:
+                    await self.async_set_unique_id(username)
+                    self._abort_if_unique_id_configured()
+                token, error, captcha_url = await _login_with_password(
+                    username, user_input.get("password", "")
+                )
+                if captcha_url:
+                    self._captcha_url = captcha_url
+                    return await self.async_step_captcha_token()
+                if error is None:
+                    return await self._finish_sign_in(token)
+                errors["base"] = error
+        account_context = (
+            f" This entry is saved as {self._username}."
+            if entry and self._username
+            else ""
+        )
+        return self.async_show_form(
+            step_id=LEGACY,
+            data_schema=_password_schema(
+                username=None if entry else (self._username or "")
+            ),
+            description_placeholders={"account_context": account_context},
+            errors=errors,
+        )
+
+    async def async_step_legacy(self, user_input=None):
+        return await self._async_legacy_form(user_input)
 
     async def async_step_captcha_token(
         self, user_input: dict[str, Any] | None = None
@@ -213,26 +467,7 @@ class ChargePointFlowHandler(ConfigFlow, domain=DOMAIN):
                 if error:
                     errors["base"] = error
                 else:
-                    if self._reauth_entry is not None:
-                        self.hass.config_entries.async_update_entry(
-                            self._reauth_entry,
-                            data={
-                                **self._reauth_entry.data,
-                                CONF_ACCESS_TOKEN: token,
-                            },
-                        )
-                        await self.hass.config_entries.async_reload(
-                            self._reauth_entry.entry_id
-                        )
-                        return self.async_abort(reason="reauth_successful")
-
-                    return self.async_create_entry(
-                        title=self._username,
-                        data={
-                            CONF_USERNAME: self._username,
-                            CONF_ACCESS_TOKEN: token,
-                        },
-                    )
+                    return await self._finish_sign_in(token)
 
         return self.async_show_form(
             step_id="captcha_token",
@@ -258,37 +493,12 @@ class ChargePointFlowHandler(ConfigFlow, domain=DOMAIN):
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Re-authenticate with password."""
-        errors = {}
-
-        assert self._username is not None
-        assert self._reauth_entry is not None
-
-        if user_input is not None:
-            password = user_input["password"]
-            token, error, captcha_url = await _login_with_password(
-                self._username, password
-            )
-
-            if captcha_url:
-                self._captcha_url = captcha_url
-                return await self.async_step_captcha_token()
-
-            if error:
-                errors["base"] = error
-            else:
-                self.hass.config_entries.async_update_entry(
-                    self._reauth_entry,
-                    data={**self._reauth_entry.data, CONF_ACCESS_TOKEN: token},
-                )
-                await self.hass.config_entries.async_reload(self._reauth_entry.entry_id)
-                return self.async_abort(reason="reauth_successful")
-
-        return self.async_show_form(
+        """Choose a sign-in method for reauthentication."""
+        assert self._username is not None and self._reauth_entry is not None
+        return self.async_show_menu(
             step_id="reauth_confirm",
-            data_schema=_reauth_schema(),
+            menu_options=[WEB_EMAIL, WEB_PASSWORD, LEGACY],
             description_placeholders={"username": self._username},
-            errors=errors,
         )
 
 

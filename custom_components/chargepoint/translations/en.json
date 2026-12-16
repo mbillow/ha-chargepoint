@@ -90,17 +90,45 @@
   "config": {
     "step": {
       "user": {
-        "title": "ChargePoint Credentials",
-        "description": "Please enter your ChargePoint login credentials.",
-        "data": {
-          "username": "Username",
-          "password": "Password"
+        "title": "Sign in to ChargePoint",
+        "description": "Choose how you want to sign in.",
+        "menu_options": {
+          "web_email": "Sign in with a ChargePoint email code",
+          "web_password": "Sign in with a Web password",
+          "legacy": "Sign in with legacy SSO"
         }
       },
       "reauth_confirm": {
-        "title": "ChargePoint Reauthentication",
-        "description": "Please provide your current ChargePoint account password.",
+        "title": "Sign in to ChargePoint",
+        "description": "This entry is saved as {username}. Choose how you want to sign in again.",
+        "menu_options": {
+          "web_email": "Sign in with a ChargePoint email code",
+          "web_password": "Sign in with a Web password",
+          "legacy": "Sign in with legacy SSO"
+        }
+      },
+      "web_email": {
+        "title": "Sign in with a ChargePoint email code",
+        "description": "Enter the email address on your ChargePoint account. Home Assistant will ask for the code on the next step.{account_context}",
         "data": {
+          "email": "ChargePoint account email",
+          "confirm_account": "I am signing in to the same ChargePoint account"
+        }
+      },
+      "web_password": {
+        "title": "Sign in with a Web password",
+        "description": "Use your ChargePoint account password to create a renewable sign-in.{account_context}",
+        "data": {
+          "username": "ChargePoint username or email",
+          "password": "Password",
+          "confirm_account": "I am signing in to the same ChargePoint account"
+        }
+      },
+      "legacy": {
+        "title": "Sign in with legacy SSO",
+        "description": "Use your ChargePoint username and password.{account_context}",
+        "data": {
+          "username": "ChargePoint username",
           "password": "Password"
         }
       },
@@ -110,15 +138,29 @@
         "data": {
           "coulomb_token": "Coulomb Token (coulomb_sess cookie)"
         }
+      },
+      "web_code": {
+        "title": "Enter your ChargePoint email code",
+        "description": "Enter the one-time code ChargePoint sent to your account email.",
+        "data": {
+          "code": "Sign-in code"
+        }
       }
     },
     "abort": {
-      "reauth_successful": "Reauthentication successful"
+      "reauth_successful": "Reauthentication successful",
+      "reauth_reload_failed": "Sign-in was saved, but ChargePoint could not be reloaded. Retry the setup before removing the previous credentials."
     },
     "error": {
       "invalid_credentials": "Invalid credentials, please verify you're using the right credentials and try again.",
       "invalid_token": "The token is invalid or expired. Please obtain a fresh `coulomb_sess` cookie value from driver.chargepoint.com and try again.",
-      "unknown_error": "Unknown error communicating with ChargePoint. Please review the logs and create an issue."
+      "unknown_error": "Unknown error communicating with ChargePoint. Please review the logs and create an issue.",
+      "web_email_required": "Enter the email address on your ChargePoint account.",
+      "web_confirm_account": "Confirm that you are signing in to the same ChargePoint account.",
+      "web_invalid_code": "ChargePoint rejected the code. Check it or start a new sign-in if it expired.",
+      "web_password_rejected": "ChargePoint rejected the Web password sign-in. Verify your password or try an email code.",
+      "web_rate_limited": "ChargePoint asked Home Assistant to wait before trying again.",
+      "web_unavailable": "Home Assistant could not establish a renewable Web session. Check the logs and try again later."
     }
   }
 }
