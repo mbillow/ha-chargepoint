@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
+from python_chargepoint.web_auth import RenewalUnavailable
 
 from .conftest import (
     CHARGER_ID,
@@ -73,5 +74,21 @@ async def test_set_led_brightness_communication_error_raises(
             "number",
             "set_value",
             {"entity_id": entity_id, "value": 2},
+            blocking=True,
+        )
+
+
+async def test_set_led_brightness_renewal_error_raises(
+    hass, setup_integration, mock_client
+):
+    mock_client.set_led_brightness = AsyncMock(
+        side_effect=RenewalUnavailable("offline")
+    )
+    entity_id = get_entity_id(hass, "number", f"{CHARGER_ID}_led_brightness")
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": entity_id, "value": 5},
             blocking=True,
         )

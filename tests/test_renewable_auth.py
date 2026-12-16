@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from homeassistant import config_entries
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import (
     CONF_ACCESS_TOKEN,
     CONF_USERNAME,
@@ -24,13 +25,15 @@ from python_chargepoint.web_auth import (
 
 from custom_components.chargepoint import ChargePoint
 from custom_components.chargepoint import config_flow as flow
-from custom_components.chargepoint.const import DOMAIN
+from custom_components.chargepoint.const import DATA_COORDINATOR, DOMAIN
 from custom_components.chargepoint.renewable_auth import (
     WEB_AUTH,
     credential_store,
     save_credentials,
     web_renewal_config,
 )
+
+from .conftest import make_invalid_session
 
 
 @pytest.fixture
@@ -411,3 +414,62 @@ async def test_managed_client_closes_on_unload_and_stop(
         else:
             assert await hass.config_entries.async_unload(entry.entry_id)
         mock_client.close.assert_awaited_once()
+
+
+async def _web_entry(hass, web_state) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_USERNAME: "alias", WEB_AUTH: str(uuid4())},
+    )
+    entry.add_to_hass(hass)
+    store = credential_store(hass, entry.data[WEB_AUTH])
+    await save_credentials(hass, store, {"state": web_state.to_dict()})
+    return entry
+
+
+async def test_web_invalid_session_at_setup_retries_without_repair(hass, web_state):
+    """After a confirmed renewal, a 401 is not fixed by signing in again."""
+    entry = await _web_entry(hass, web_state)
+    with (
+        patch.object(ChargePoint, "create", side_effect=make_invalid_session()),
+        patch.object(type(entry), "async_start_reauth") as repair,
+    ):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    repair.assert_not_called()
+
+
+async def test_web_invalid_session_in_update_fails_without_repair(
+    hass, mock_client, web_state
+):
+    entry = await _web_entry(hass, web_state)
+    with patch.object(ChargePoint, "create", return_value=mock_client):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    coordinator = hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR]
+
+    mock_client.get_account = AsyncMock(side_effect=make_invalid_session())
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert not coordinator.last_update_success
+    assert entry.state is ConfigEntryState.LOADED
+    assert not list(entry.async_get_active_flows(hass, {SOURCE_REAUTH}))
+
+
+async def test_web_renewal_required_in_update_starts_repair(
+    hass, mock_client, web_state
+):
+    entry = await _web_entry(hass, web_state)
+    with patch.object(ChargePoint, "create", return_value=mock_client):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    coordinator = hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR]
+
+    mock_client.get_account = AsyncMock(side_effect=RenewalRequired("sign in"))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert not coordinator.last_update_success
+    assert list(entry.async_get_active_flows(hass, {SOURCE_REAUTH}))

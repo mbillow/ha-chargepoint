@@ -7,7 +7,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from python_chargepoint.exceptions import CommunicationError
+from python_chargepoint.exceptions import APIError
 
 from . import ChargePointChargerEntity
 from .const import ACCT_HOME_CRGS, DATA_CLIENT, DATA_COORDINATOR, DOMAIN
@@ -50,7 +50,7 @@ class ChargePointLEDBrightnessNumber(NumberEntity, ChargePointChargerEntity):
                 level,
             )
             await self.client.set_led_brightness(self.charger_id, level)
-        except CommunicationError as exc:
+        except APIError as exc:
             raise HomeAssistantError(f"Failed to set LED brightness: {exc}") from exc
         await self.coordinator.async_request_refresh()
 

@@ -9,7 +9,7 @@ from homeassistant.const import UnitOfElectricCurrent
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from python_chargepoint.exceptions import CommunicationError
+from python_chargepoint.exceptions import APIError
 
 from . import ChargePointChargerEntity
 from .const import ACCT_HOME_CRGS, DATA_CLIENT, DATA_COORDINATOR, DOMAIN
@@ -57,7 +57,7 @@ class ChargePointChargerChargeLimitSelectEntity(SelectEntity, ChargePointCharger
             )
             await self.client.set_amperage_limit(self.charger_id, int(option))
             self._attr_current_option = option
-        except CommunicationError:
+        except APIError:
             _LOGGER.exception(_EXCEPTION_MSG)
             raise HomeAssistantError("Cannot set new amperage limit!")
 

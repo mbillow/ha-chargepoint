@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
+from python_chargepoint.web_auth import RenewalUnavailable
 
 from .conftest import (
     CHARGER_ID,
@@ -11,6 +12,7 @@ from .conftest import (
     USER_ID,
     get_entity_id,
     make_communication_error,
+    make_datadome_captcha,
     make_mock_charger_status,
     make_mock_session,
     make_mock_user_charging_status,
@@ -189,6 +191,65 @@ async def test_stop_charging_communication_error_does_not_raise(
     await hass.services.async_call(
         "button", "press", {"entity_id": entity_id}, blocking=True
     )
+
+
+# ---------------------------------------------------------------------------
+# Errors that mean the command was never sent
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "error",
+    [RenewalUnavailable("offline"), make_datadome_captcha()],
+    ids=["renewal", "datadome"],
+)
+async def test_restart_button_library_error_raises(
+    hass, setup_integration, mock_client, error
+):
+    mock_client.restart_home_charger = AsyncMock(side_effect=error)
+    entity_id = get_entity_id(hass, "button", f"{CHARGER_ID}_restart_charger")
+
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            "button", "press", {"entity_id": entity_id}, blocking=True
+        )
+
+
+async def test_start_charging_renewal_error_raises(hass, config_entry, mock_client):
+    """Unlike CommunicationError, a renewal failure means nothing was sent."""
+    mock_client.get_home_charger_status = AsyncMock(
+        return_value=make_mock_charger_status(plugged_in=True)
+    )
+    mock_client.start_charging_session = AsyncMock(
+        side_effect=RenewalUnavailable("offline")
+    )
+    with patch(
+        "custom_components.chargepoint.ChargePoint.create",
+        new_callable=AsyncMock,
+        return_value=mock_client,
+    ):
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    entity_id = get_entity_id(hass, "button", f"{CHARGER_ID}_start_charging_session")
+    with pytest.raises(HomeAssistantError, match="Failed to start charging"):
+        await hass.services.async_call(
+            "button", "press", {"entity_id": entity_id}, blocking=True
+        )
+
+
+async def test_stop_charging_renewal_error_raises(
+    hass, setup_integration_with_session, mock_client_with_session
+):
+    session = mock_client_with_session.get_charging_session.return_value
+    session.stop = AsyncMock(side_effect=RenewalUnavailable("offline"))
+
+    entity_id = get_entity_id(hass, "button", f"{CHARGER_ID}_stop_charging_session")
+    with pytest.raises(HomeAssistantError, match="Failed to stop charging"):
+        await hass.services.async_call(
+            "button", "press", {"entity_id": entity_id}, blocking=True
+        )
 
 
 # ---------------------------------------------------------------------------

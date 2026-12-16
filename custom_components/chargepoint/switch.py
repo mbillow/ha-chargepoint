@@ -7,7 +7,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from python_chargepoint.exceptions import CommunicationError
+from python_chargepoint.exceptions import APIError
 from python_chargepoint.types import ChargeSchedule
 
 from . import ChargePointChargerEntity
@@ -51,14 +51,14 @@ class ChargePointScheduleSwitch(SwitchEntity, ChargePointChargerEntity):
                 src.weekends.start_time,
                 src.weekends.end_time,
             )
-        except CommunicationError as exc:
+        except APIError as exc:
             raise HomeAssistantError(f"Failed to enable schedule: {exc}") from exc
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs) -> None:
         try:
             await self.client.disable_home_charger_schedule(self.charger_id)
-        except CommunicationError as exc:
+        except APIError as exc:
             raise HomeAssistantError(f"Failed to disable schedule: {exc}") from exc
         await self.coordinator.async_request_refresh()
 

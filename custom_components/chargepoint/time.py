@@ -9,7 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from python_chargepoint.exceptions import CommunicationError
+from python_chargepoint.exceptions import APIError
 from python_chargepoint.types import ChargeSchedule
 
 from . import ChargePointChargerEntity
@@ -112,7 +112,7 @@ class ChargePointScheduleTimeEntity(TimeEntity, ChargePointChargerEntity):
             await self.client.set_home_charger_schedule(
                 self.charger_id, wd_start, wd_end, we_start, we_end
             )
-        except CommunicationError as exc:
+        except APIError as exc:
             raise HomeAssistantError(f"Failed to set schedule time: {exc}") from exc
         await self.coordinator.async_request_refresh()
 

@@ -15,7 +15,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
-from python_chargepoint.exceptions import CommunicationError
+from python_chargepoint.exceptions import APIError, CommunicationError
 
 from . import ChargePointChargerEntity, ChargePointEntity
 from .const import (
@@ -63,7 +63,7 @@ class ChargePointChargerRestartChargerButton(ButtonEntity, ChargePointChargerEnt
     async def async_press(self) -> None:
         try:
             await self.client.restart_home_charger(self.charger_id)
-        except CommunicationError as exc:
+        except APIError as exc:
             raise HomeAssistantError(
                 f"Failed to restart charger {self.charger_id}: {exc}"
             ) from exc
@@ -90,6 +90,8 @@ class ChargePointChargerStartChargingButton(ButtonEntity, ChargePointChargerEnti
         except CommunicationError:
             # ChargePoint sometimes returns an error even when the session started.
             _LOGGER.warning(EXCEPTION_WARNING_MSG)
+        except APIError as exc:
+            raise HomeAssistantError(f"Failed to start charging: {exc}") from exc
         await self.coordinator.async_request_refresh()
         _schedule_charging_update(self.hass, self.coordinator)
 
@@ -119,6 +121,8 @@ class ChargePointChargerStopChargingButton(ButtonEntity, ChargePointChargerEntit
             await self.session.stop()
         except CommunicationError:
             _LOGGER.warning(EXCEPTION_WARNING_MSG)
+        except APIError as exc:
+            raise HomeAssistantError(f"Failed to stop charging: {exc}") from exc
         self.session = None
         await self.coordinator.async_request_refresh()
         _schedule_charging_update(self.hass, self.coordinator)
@@ -168,6 +172,8 @@ class ChargePointStopPublicChargingButton(ButtonEntity, ChargePointEntity):
             await session.stop()
         except CommunicationError:
             _LOGGER.warning(EXCEPTION_WARNING_MSG)
+        except APIError as exc:
+            raise HomeAssistantError(f"Failed to stop charging: {exc}") from exc
         await self.coordinator.async_request_refresh()
         _schedule_charging_update(self.hass, self.coordinator)
 

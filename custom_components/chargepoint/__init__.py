@@ -339,7 +339,20 @@ async def _async_coordinator_update(
         raise ConfigEntryAuthFailed(str(exc)) from exc
     except RenewalUnavailable as exc:
         raise UpdateFailed(str(exc)) from exc
-    except (DatadomeCaptcha, InvalidSession) as exc:
+    except InvalidSession as exc:
+        if WEB_AUTH in entry.data:
+            # See _async_setup_client: retry on the next update instead of
+            # asking for a sign-in that would not fix this.
+            _LOGGER.warning(
+                "ChargePoint rejected a request after renewing the Web session"
+            )
+            raise UpdateFailed(str(exc)) from exc
+        _LOGGER.error(
+            "ChargePoint session is invalid or blocked by Datadome captcha. "
+            "Reauthentication required."
+        )
+        raise ConfigEntryAuthFailed(exc) from exc
+    except DatadomeCaptcha as exc:
         _LOGGER.error(
             "ChargePoint session is invalid or blocked by Datadome captcha. "
             "Reauthentication required."
@@ -379,7 +392,14 @@ async def _async_setup_client(
             "Reauthentication required."
         )
         raise ConfigEntryAuthFailed("Datadome captcha required — please reauthenticate")
-    except InvalidSession:
+    except InvalidSession as exc:
+        if WEB_AUTH in entry.data:
+            # The Web session was renewed and confirmed before this 401, so
+            # signing in again would not help; a lapsed sign-in raises
+            # RenewalRequired instead.
+            raise ConfigEntryNotReady(
+                "ChargePoint rejected a request after renewing the Web session"
+            ) from exc
         _LOGGER.error("ChargePoint coulomb token is invalid or expired")
         raise ConfigEntryAuthFailed("Session expired — please reauthenticate")
     except LoginError as exc:
