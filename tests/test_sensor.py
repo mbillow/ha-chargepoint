@@ -1,6 +1,7 @@
 """Tests for ChargePoint sensor entities."""
 
-from unittest.mock import AsyncMock, patch
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from custom_components.chargepoint.const import (
     ACCT_CHARGER_STATUS,
@@ -15,6 +16,8 @@ from .conftest import (
     get_entity_id,
     make_communication_error,
     make_mock_charger_status,
+    make_mock_session,
+    make_mock_user_charging_status,
 )
 
 # ---------------------------------------------------------------------------
@@ -118,7 +121,51 @@ async def test_session_cost_zero_when_idle(hass, setup_integration):
 
 async def test_charger_state_active_session(hass, setup_integration_with_session):
     entity_id = get_entity_id(hass, "sensor", f"{CHARGER_ID}_session_charging_state")
-    assert hass.states.get(entity_id).state == "In Use"
+    state = hass.states.get(entity_id)
+    assert state.state == "In Use"
+    assert state.attributes["session_id"] == 99999
+    assert state.attributes["state_reason"] is None
+
+
+async def test_session_state_attributes_with_fault_and_vehicle(
+    hass, config_entry, mock_client
+):
+    vehicle = MagicMock()
+    vehicle.year = 2024
+    vehicle.make = "Toyota"
+    vehicle.model = "RAV4 Prime"
+    start_time = datetime(2026, 12, 6, 5, 24, 28, tzinfo=timezone.utc)
+    reason = "The charger detected an issue and paused your session."
+
+    mock_client.get_user_charging_status = AsyncMock(
+        return_value=make_mock_user_charging_status()
+    )
+    mock_client.get_charging_session = AsyncMock(
+        return_value=make_mock_session(
+            state="fault",
+            state_reason=reason,
+            start_time=start_time,
+            vehicle_info=vehicle,
+        )
+    )
+
+    with patch(
+        "custom_components.chargepoint.ChargePoint.create",
+        new_callable=AsyncMock,
+        return_value=mock_client,
+    ):
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    for unique_id in (f"{USER_ID}_session_state", f"{CHARGER_ID}_session_charging_state"):
+        entity_id = get_entity_id(hass, "sensor", unique_id)
+        state = hass.states.get(entity_id)
+        assert state.state == "Fault"
+        assert state.attributes["session_id"] == 99999
+        assert state.attributes["start_time"] == start_time.isoformat()
+        assert state.attributes["state_reason"] == reason
+        assert state.attributes["vehicle"] == "2024 Toyota RAV4 Prime"
 
 
 async def test_charging_time_active_session(hass, setup_integration_with_session):
