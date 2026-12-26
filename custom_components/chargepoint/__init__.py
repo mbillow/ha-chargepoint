@@ -270,6 +270,25 @@ async def _async_recreate_client(
         raise UpdateFailed from exc
 
 
+async def _async_final_session(
+    client: ChargePoint, previous_data: Optional[dict]
+) -> Optional[ChargingSession]:
+    """Return a session that ended since the last update, once, with its final totals.
+
+    ChargePoint only updates a session every few minutes, so without this the
+    energy added after the last update would never be recorded.
+    """
+    if not previous_data or not previous_data.get(ACCT_CRG_STATUS):
+        return None
+    try:
+        return await client.get_charging_session(
+            previous_data[ACCT_CRG_STATUS].session_id
+        )
+    except (CommunicationError, ValidationError):
+        _LOGGER.warning("Failed to fetch the final totals of the last session")
+        return None
+
+
 async def _async_coordinator_update(
     client: ChargePoint,
     entry: ConfigEntry,
@@ -295,7 +314,9 @@ async def _async_coordinator_update(
             _LOGGER.debug("User charging status: %s", crg_status)
             data[ACCT_CRG_STATUS] = crg_status
 
-            if crg_status:
+            if not crg_status:
+                data[ACCT_SESSION] = await _async_final_session(client, previous_data)
+            else:
                 try:
                     crg_session: ChargingSession = await client.get_charging_session(
                         crg_status.session_id
