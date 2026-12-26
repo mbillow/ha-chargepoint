@@ -21,6 +21,7 @@ from .conftest import (
     COULOMB_TOKEN,
     PUBLIC_STATION_ID,
     USERNAME,
+    get_entity_id,
     make_charging_status_validation_error,
     make_communication_error,
     make_datadome_captcha,
@@ -623,3 +624,31 @@ async def test_password_scrubbed_from_config_entry_on_setup(hass, mock_client):
     assert CONF_PASSWORD not in legacy_entry.data
     assert legacy_entry.data[CONF_ACCESS_TOKEN] == COULOMB_TOKEN
     assert legacy_entry.data[CONF_USERNAME] == USERNAME
+
+
+async def test_controls_use_the_new_client_after_automatic_login(
+    hass, setup_integration, mock_client
+):
+    """The first client is closed after a re-login, so controls can't keep using it."""
+    new_client = make_mock_client()
+    mock_client.get_account.side_effect = RuntimeError("Must login")
+    coordinator = hass.data[DOMAIN][setup_integration.entry_id]["coordinator"]
+    with patch(
+        "custom_components.chargepoint.ChargePoint.create",
+        new_callable=AsyncMock,
+        return_value=new_client,
+    ):
+        await coordinator.async_refresh()
+
+    await hass.services.async_call(
+        "number",
+        "set_value",
+        {
+            "entity_id": get_entity_id(hass, "number", f"{CHARGER_ID}_led_brightness"),
+            "value": 1,
+        },
+        blocking=True,
+    )
+    mock_client.close.assert_awaited_once()
+    mock_client.set_led_brightness.assert_not_awaited()
+    new_client.set_led_brightness.assert_awaited_once_with(CHARGER_ID, 1)

@@ -46,7 +46,10 @@ class ChargePointChargerChargeLimitSelectEntity(SelectEntity, ChargePointCharger
         self._attr_options = [
             str(v) for v in self.charger_status.possible_amperage_limits
         ]
-        self._attr_current_option = str(self.charger_status.amperage_limit)
+
+    @property
+    def current_option(self) -> str:
+        return str(self.charger_status.amperage_limit)
 
     async def async_select_option(self, option: str) -> None:
         try:
@@ -56,7 +59,7 @@ class ChargePointChargerChargeLimitSelectEntity(SelectEntity, ChargePointCharger
                 int(option),
             )
             await self.client.set_amperage_limit(self.charger_id, int(option))
-            self._attr_current_option = option
+            self.charger_status.amperage_limit = int(option)
         except APIError:
             _LOGGER.exception(_EXCEPTION_MSG)
             raise HomeAssistantError("Cannot set new amperage limit!")

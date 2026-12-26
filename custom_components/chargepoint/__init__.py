@@ -550,13 +550,23 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         await credential_store(hass, key).async_remove()
 
 
+def _current_client(coordinator: DataUpdateCoordinator) -> ChargePoint:
+    assert coordinator.config_entry is not None
+    entry_data = coordinator.hass.data[DOMAIN][coordinator.config_entry.entry_id]
+    return entry_data[DATA_CLIENT]
+
+
 class ChargePointEntity(CoordinatorEntity):
     """Base ChargePoint Entity"""
 
     def __init__(self, client, coordinator):
         """Initialize the ChargePoint entity."""
         super().__init__(coordinator)
-        self.client = client
+
+    @property
+    def client(self) -> ChargePoint:
+        """Return the current client, which is replaced after an automatic login."""
+        return _current_client(self.coordinator)
 
     @property
     def account(self) -> Account:
@@ -582,7 +592,6 @@ class ChargePointChargerEntity(CoordinatorEntity):
     ):
         """Initialize the ChargePoint entity."""
         super().__init__(coordinator)
-        self.client = client
         self.charger_id = charger_id
         self.manufacturer = (
             "ChargePoint"
@@ -608,6 +617,11 @@ class ChargePointChargerEntity(CoordinatorEntity):
             sw_version=self.technical_info.software_version,
             configuration_url="https://www.chargepoint.com",
         )
+
+    @property
+    def client(self) -> ChargePoint:
+        """Return the current client, which is replaced after an automatic login."""
+        return _current_client(self.coordinator)
 
     @property
     def available(self) -> bool:

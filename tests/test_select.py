@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 
+from custom_components.chargepoint.const import DATA_COORDINATOR, DOMAIN
+
 from .conftest import (
     CHARGER_ID,
     get_entity_id,
@@ -92,3 +94,18 @@ async def test_set_amperage_limit_communication_error_raises(
             {"entity_id": entity_id, "option": "32"},
             blocking=True,
         )
+
+
+async def test_amperage_changed_elsewhere_is_shown(
+    hass, setup_integration, mock_client
+):
+    """A limit changed in the ChargePoint app must show up on the next update."""
+    status = make_mock_charger_status()
+    status.amperage_limit = 32
+    mock_client.get_home_charger_status.return_value = status
+    coordinator = hass.data[DOMAIN][setup_integration.entry_id][DATA_COORDINATOR]
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    entity_id = get_entity_id(hass, "select", f"{CHARGER_ID}_charging_amperage_limit")
+    assert hass.states.get(entity_id).state == "32"
