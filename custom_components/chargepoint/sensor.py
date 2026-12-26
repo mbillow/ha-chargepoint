@@ -145,9 +145,11 @@ CHARGER_SENSORS = [
         key="charging_status",
         name_suffix="Charging Status",
         icon="mdi:lightning-bolt",
-        value=lambda entity: str(entity.charger_status.charging_status)
-        .replace("_", " ")
-        .title(),
+        # ChargePoint leaves this blank while the charger is offline.
+        value=lambda entity: (
+            str(entity.charger_status.charging_status or "").replace("_", " ").title()
+            or None
+        ),
     ),
     ChargePointSensorEntityDescription(
         key="plugged_in",

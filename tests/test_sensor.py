@@ -209,3 +209,18 @@ async def test_charger_entity_available_after_status_recovers(
     await hass.async_block_till_done()
 
     assert hass.states.get(entity_id).state != "unavailable"
+
+
+async def test_charging_status_is_unknown_while_offline(
+    hass, setup_integration, mock_client
+):
+    """ChargePoint sends a blank charging status while a charger is offline."""
+    status = make_mock_charger_status()
+    status.charging_status = ""
+    mock_client.get_home_charger_status = AsyncMock(return_value=status)
+    coordinator = hass.data[DOMAIN][setup_integration.entry_id][DATA_COORDINATOR]
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    entity_id = get_entity_id(hass, "sensor", f"{CHARGER_ID}_charging_status")
+    assert hass.states.get(entity_id).state == "unknown"
