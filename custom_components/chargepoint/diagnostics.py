@@ -1,6 +1,7 @@
 """Diagnostics support for ChargePoint."""
 
 import dataclasses
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.diagnostics import async_redact_data
@@ -40,11 +41,14 @@ TO_REDACT = {
     "longitude",
     "host_name",
     "street_address",
+    "address",
     "address1",
     "address2",
     "city",
     "zipCode",
     "zip_code",
+    "zipcode",
+    "device_name",
     "full_name",
     "given_name",
     "family_name",
@@ -63,7 +67,16 @@ def _serialize(obj: Any) -> Any:
     if hasattr(obj, "model_dump"):
         return obj.model_dump(mode="json")
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return dataclasses.asdict(obj)
+        # Skip private fields: a session holds its client, which can't be copied.
+        return {
+            f.name: _serialize(getattr(obj, f.name))
+            for f in dataclasses.fields(obj)
+            if not f.name.startswith("_")
+        }
+    if isinstance(obj, list):
+        return [_serialize(item) for item in obj]
+    if isinstance(obj, datetime):
+        return obj.isoformat()
     return obj
 
 
