@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from aiohttp import ClientConnectionError
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_ACCESS_TOKEN, CONF_PASSWORD
 from homeassistant.exceptions import ConfigEntryAuthFailed
@@ -21,6 +22,7 @@ from .conftest import (
     COULOMB_TOKEN,
     PUBLIC_STATION_ID,
     USERNAME,
+    get_entity_id,
     make_charging_status_validation_error,
     make_communication_error,
     make_datadome_captcha,
@@ -623,3 +625,106 @@ async def test_password_scrubbed_from_config_entry_on_setup(hass, mock_client):
     assert CONF_PASSWORD not in legacy_entry.data
     assert legacy_entry.data[CONF_ACCESS_TOKEN] == COULOMB_TOKEN
     assert legacy_entry.data[CONF_USERNAME] == USERNAME
+
+
+@pytest.mark.parametrize("error", [ClientConnectionError("offline"), TimeoutError()])
+async def test_setup_retries_without_internet(hass, config_entry, error):
+    """An outage at startup must be retried, not need a manual reload."""
+    config_entry.add_to_hass(hass)
+    with patch(
+        "custom_components.chargepoint.ChargePoint.create",
+        new_callable=AsyncMock,
+        side_effect=error,
+    ):
+        await hass.config_entries.async_setup(config_entry.entry_id)
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_setup_retries_when_charger_status_is_missing(
+    hass, config_entry, mock_client
+):
+    """Entities can't be created without a status, so setup must be retried."""
+    mock_client.get_home_charger_status.side_effect = make_communication_error()
+    config_entry.add_to_hass(hass)
+    with patch(
+        "custom_components.chargepoint.ChargePoint.create",
+        new_callable=AsyncMock,
+        return_value=mock_client,
+    ):
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        assert config_entry.state is ConfigEntryState.SETUP_RETRY
+
+        mock_client.get_home_charger_status.side_effect = None
+        await hass.config_entries.async_reload(config_entry.entry_id)
+        await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert get_entity_id(hass, "sensor", f"{CHARGER_ID}_charging_status")
+
+
+async def test_setup_works_without_technical_info(hass, config_entry, mock_client):
+    mock_client.get_home_charger_technical_info.side_effect = make_communication_error()
+    config_entry.add_to_hass(hass)
+    with patch(
+        "custom_components.chargepoint.ChargePoint.create",
+        new_callable=AsyncMock,
+        return_value=mock_client,
+    ):
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+    entity_id = get_entity_id(hass, "sensor", f"{CHARGER_ID}_charging_status")
+    assert hass.states.get(entity_id).state == "Available"
+
+
+@pytest.mark.parametrize(
+    "error", [TimeoutError(), make_charging_status_validation_error()]
+)
+async def test_failed_optional_read_keeps_other_readings(
+    hass, setup_integration, mock_client, error
+):
+    """Losing the schedule must not make the whole charger unavailable."""
+    mock_client.get_home_charger_schedule.side_effect = error
+    coordinator = hass.data[DOMAIN][setup_integration.entry_id]["coordinator"]
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    entity_id = get_entity_id(hass, "sensor", f"{CHARGER_ID}_charging_status")
+    assert hass.states.get(entity_id).state == "Available"
+
+
+async def test_charger_missing_from_one_reply(hass, setup_integration, mock_client):
+    """All entities go unavailable, and come back with the charger."""
+    coordinator = hass.data[DOMAIN][setup_integration.entry_id]["coordinator"]
+    entity_id = get_entity_id(hass, "number", f"{CHARGER_ID}_led_brightness")
+
+    mock_client.get_home_chargers.return_value = []
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "unavailable"
+
+    mock_client.get_home_chargers.return_value = [CHARGER_ID]
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert float(hass.states.get(entity_id).state) == 3
+
+
+async def test_tracked_station_is_kept_when_it_cannot_be_fetched(
+    hass, setup_integration_with_public_station, mock_client_with_public_station
+):
+    """A failed read at startup must not delete a station the user still tracks."""
+    entry = setup_integration_with_public_station
+    registry = er.async_get(hass)
+    before = {
+        e.unique_id for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+
+    mock_client_with_public_station.get_station.side_effect = make_communication_error()
+    with patch(
+        "custom_components.chargepoint.ChargePoint.create",
+        new_callable=AsyncMock,
+        return_value=mock_client_with_public_station,
+    ):
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    after = {
+        e.unique_id for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+    assert after == before

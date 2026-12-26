@@ -9,6 +9,7 @@ import os
 from datetime import timedelta
 from typing import Any, Mapping, Optional
 
+from aiohttp import ClientError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     CONF_ACCESS_TOKEN,
@@ -74,6 +75,9 @@ from .renewable_auth import WEB_AUTH, credential_store, web_renewal_config
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 _LOGGER: logging.Logger = logging.getLogger(__package__)
+
+# One failed or unexpected reply must not make every other reading unavailable.
+_READ_ERRORS = (CommunicationError, ValidationError, ClientError, TimeoutError)
 
 
 def _migrate_public_entity_ids(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -168,7 +172,7 @@ async def _fetch_public_stations(
     async def _fetch_one(device_id: int) -> tuple[int, Any]:
         try:
             return device_id, await client.get_station(device_id)
-        except CommunicationError:
+        except _READ_ERRORS:
             _LOGGER.warning("Failed to fetch public station %s, skipping", device_id)
             return device_id, None
 
@@ -219,7 +223,7 @@ async def _async_fetch_home_charger_data(
     async def _safe_fetch(coro, warning_msg):
         try:
             return await coro
-        except CommunicationError:
+        except _READ_ERRORS:
             _LOGGER.warning(warning_msg, charger)
             return None
 
@@ -405,7 +409,7 @@ async def _async_setup_client(
     except LoginError as exc:
         _LOGGER.error("Failed to authenticate to ChargePoint")
         raise ConfigEntryAuthFailed(exc) from exc
-    except CommunicationError as exc:
+    except (CommunicationError, ClientError, TimeoutError) as exc:
         _LOGGER.error("Failed to communicate with ChargePoint during setup")
         raise ConfigEntryNotReady from exc
 
@@ -506,6 +510,12 @@ async def _async_finish_entry_setup(
 ) -> None:
     await coordinator.async_config_entry_first_refresh()
 
+    # Entities are built from the status, so try again later instead of leaving
+    # the charger without entities until the next reload.
+    for charger_id, charger in coordinator.data[ACCT_HOME_CRGS].items():
+        if charger[ACCT_CHARGER_STATUS] is None:
+            raise ConfigEntryNotReady(f"No status for charger {charger_id} yet")
+
     # Back-fill name2 for existing tracked public stations from live StationInfo data.
     _backfill_station_name2(hass, entry, coordinator.data.get(ACCT_PUBLIC_STATIONS, {}))
 
@@ -522,8 +532,10 @@ async def _async_finish_entry_setup(
             entity_registry.async_remove(old_entity_id)
 
     # Remove entities and devices for public stations that are no longer tracked.
+    # Compare with the options, since a station is also missing from the data when
+    # it just couldn't be fetched.
     _remove_stale_public_entities(
-        hass, entry, set(coordinator.data.get(ACCT_PUBLIC_STATIONS, {}).keys())
+        hass, entry, {c["id"] for c in entry.options.get(OPTION_PUBLIC_CHARGERS, [])}
     )
 
     # Migrate public station entity IDs from name-based slugs to ID-based slugs.
@@ -605,7 +617,9 @@ class ChargePointChargerEntity(CoordinatorEntity):
             manufacturer=self.manufacturer,
             model=self.charger_status.model,
             name=device_name,
-            sw_version=self.technical_info.software_version,
+            sw_version=(
+                self.technical_info.software_version if self.technical_info else None
+            ),
             configuration_url="https://www.chargepoint.com",
         )
 
@@ -629,7 +643,7 @@ class ChargePointChargerEntity(CoordinatorEntity):
         ]
 
     @property
-    def technical_info(self) -> HomeChargerTechnicalInfo:
+    def technical_info(self) -> Optional[HomeChargerTechnicalInfo]:
         return self.coordinator.data[ACCT_HOME_CRGS][self.charger_id][
             ACCT_CHARGER_TECH_INFO
         ]

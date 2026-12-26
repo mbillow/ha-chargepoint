@@ -31,8 +31,10 @@ class ChargePointLEDBrightnessNumber(NumberEntity, ChargePointChargerEntity):
 
     @property
     def available(self) -> bool:
+        if not super().available:
+            return False
         cfg = self.charger_config
-        return super().available and cfg is not None and cfg.led_brightness.is_enabled
+        return cfg is not None and cfg.led_brightness.is_enabled
 
     @property
     def native_value(self) -> float | None:
