@@ -109,3 +109,29 @@ async def test_amperage_changed_elsewhere_is_shown(
 
     entity_id = get_entity_id(hass, "select", f"{CHARGER_ID}_charging_amperage_limit")
     assert hass.states.get(entity_id).state == "32"
+
+
+async def test_amperage_options_recover_after_starting_offline(
+    hass, config_entry, mock_client
+):
+    """An offline charger reports no limits. They must appear once it's back."""
+    offline = make_mock_charger_status()
+    offline.amperage_limit = 0
+    offline.possible_amperage_limits = []
+    mock_client.get_home_charger_status = AsyncMock(return_value=offline)
+    config_entry.add_to_hass(hass)
+    with patch(
+        "custom_components.chargepoint.ChargePoint.create",
+        AsyncMock(return_value=mock_client),
+    ):
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+    entity_id = get_entity_id(hass, "select", f"{CHARGER_ID}_charging_amperage_limit")
+    assert hass.states.get(entity_id).state == "unknown"
+
+    mock_client.get_home_charger_status.return_value = make_mock_charger_status()
+    await hass.data[DOMAIN][config_entry.entry_id][DATA_COORDINATOR].async_refresh()
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state.state == "24"
+    assert state.attributes["options"] == ["16", "20", "24", "32"]
