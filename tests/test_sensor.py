@@ -2,6 +2,9 @@
 
 from unittest.mock import AsyncMock, patch
 
+import pytest
+from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
+
 from custom_components.chargepoint.const import (
     ACCT_CHARGER_STATUS,
     ACCT_HOME_CRGS,
@@ -103,7 +106,9 @@ async def test_session_sensors_zero_when_idle(hass, setup_integration):
         "session_miles_added_per_hour",
     ):
         entity_id = get_entity_id(hass, "sensor", f"{CHARGER_ID}_{key}")
-        assert hass.states.get(entity_id).state == "0", f"{key} should be 0 when idle"
+        assert (
+            float(hass.states.get(entity_id).state) == 0
+        ), f"{key} should be 0 when idle"
 
 
 async def test_session_cost_zero_when_idle(hass, setup_integration):
@@ -137,16 +142,32 @@ async def test_energy_output_active_session(hass, setup_integration_with_session
     assert hass.states.get(entity_id).state == "7.2"
 
 
-async def test_miles_added_active_session(hass, setup_integration_with_session):
-    entity_id = get_entity_id(hass, "sensor", f"{CHARGER_ID}_session_miles_added")
-    assert hass.states.get(entity_id).state == "25.0"
+@pytest.mark.parametrize(
+    ("units", "distance", "speed"),
+    [
+        (US_CUSTOMARY_SYSTEM, (25, "mi"), (25, "mph")),
+        (METRIC_SYSTEM, (40.23, "km"), (40.23, "km/h")),
+    ],
+)
+async def test_range_sensors_follow_the_unit_system(
+    hass, config_entry, mock_client_with_session, units, distance, speed
+):
+    hass.config.units = units
+    config_entry.add_to_hass(hass)
+    with patch(
+        "custom_components.chargepoint.ChargePoint.create",
+        AsyncMock(return_value=mock_client_with_session),
+    ):
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
 
-
-async def test_miles_per_hour_active_session(hass, setup_integration_with_session):
-    entity_id = get_entity_id(
-        hass, "sensor", f"{CHARGER_ID}_session_miles_added_per_hour"
-    )
-    assert hass.states.get(entity_id).state == "25.0"
+    for key, (value, unit) in (
+        ("session_miles_added", distance),
+        ("session_miles_added_per_hour", speed),
+    ):
+        state = hass.states.get(get_entity_id(hass, "sensor", f"{CHARGER_ID}_{key}"))
+        assert float(state.state) == pytest.approx(value, abs=0.01)
+        assert state.attributes["unit_of_measurement"] == unit
 
 
 async def test_charge_cost_active_session(hass, setup_integration_with_session):
