@@ -21,11 +21,13 @@ from .conftest import (
     COULOMB_TOKEN,
     PUBLIC_STATION_ID,
     USERNAME,
+    get_entity_id,
     make_charging_status_validation_error,
     make_communication_error,
     make_datadome_captcha,
     make_invalid_session,
     make_mock_client,
+    make_mock_session,
     make_mock_station_info,
 )
 
@@ -623,3 +625,40 @@ async def test_password_scrubbed_from_config_entry_on_setup(hass, mock_client):
     assert CONF_PASSWORD not in legacy_entry.data
     assert legacy_entry.data[CONF_ACCESS_TOKEN] == COULOMB_TOKEN
     assert legacy_entry.data[CONF_USERNAME] == USERNAME
+
+
+async def test_final_session_total_is_recorded_once(
+    hass, setup_integration_with_session, mock_client_with_session
+):
+    """Energy added after the last update must not be lost when a session ends."""
+    client = mock_client_with_session
+    entry = setup_integration_with_session
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    entity_id = get_entity_id(hass, "sensor", f"{CHARGER_ID}_session_energy_kwh")
+    assert float(hass.states.get(entity_id).state) == 7.2
+
+    client.get_user_charging_status.return_value = None
+    final = make_mock_session(state="NOT_CHARGING")
+    final.energy_kwh = 8.05
+    client.get_charging_session.return_value = final
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert float(hass.states.get(entity_id).state) == 8.05
+
+    calls = client.get_charging_session.await_count
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert float(hass.states.get(entity_id).state) == 0
+    assert client.get_charging_session.await_count == calls
+
+
+async def test_failed_final_session_read_does_not_fail_the_update(
+    hass, setup_integration_with_session, mock_client_with_session
+):
+    client = mock_client_with_session
+    entry = setup_integration_with_session
+    client.get_user_charging_status.return_value = None
+    client.get_charging_session.side_effect = make_communication_error()
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
