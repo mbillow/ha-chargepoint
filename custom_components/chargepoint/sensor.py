@@ -11,7 +11,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory, UnitOfTime
+from homeassistant.const import EntityCategory, UnitOfLength, UnitOfSpeed, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -213,7 +213,8 @@ CHARGER_SENSORS = [
         value=lambda entity: (
             round(entity.session.miles_added, 2) if entity.session else 0
         ),
-        native_unit_of_measurement="miles",
+        device_class=SensorDeviceClass.DISTANCE,
+        native_unit_of_measurement=UnitOfLength.MILES,
     ),
     ChargePointSensorEntityDescription(
         key="session_miles_added_per_hour",
@@ -223,7 +224,8 @@ CHARGER_SENSORS = [
         value=lambda entity: (
             round(entity.session.miles_added_per_hour, 2) if entity.session else 0
         ),
-        native_unit_of_measurement="mph",
+        device_class=SensorDeviceClass.SPEED,
+        native_unit_of_measurement=UnitOfSpeed.MILES_PER_HOUR,
     ),
     ChargePointSensorEntityDescription(
         key="session_cost",
