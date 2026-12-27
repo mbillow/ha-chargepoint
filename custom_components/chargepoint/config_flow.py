@@ -10,7 +10,6 @@ from uuid import uuid4
 
 import voluptuous as vol
 from homeassistant.config_entries import (
-    CONN_CLASS_CLOUD_POLL,
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
@@ -185,7 +184,6 @@ class ChargePointFlowHandler(ConfigFlow, domain=DOMAIN):
     """Config flow for ChargePoint."""
 
     VERSION = 1
-    CONNECTION_CLASS = CONN_CLASS_CLOUD_POLL
 
     def __init__(self):
         self._reauth_entry: ConfigEntry | None = None
