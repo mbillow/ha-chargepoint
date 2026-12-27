@@ -1,6 +1,7 @@
 """Select platform for ChargePoint."""
 
 import logging
+import time
 from dataclasses import dataclass
 
 from homeassistant.components.select import SelectEntity, SelectEntityDescription
@@ -15,6 +16,9 @@ from . import ChargePointChargerEntity
 from .const import ACCT_HOME_CRGS, DATA_CLIENT, DATA_COORDINATOR, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
+
+# ChargePoint can keep reporting the old limit for a few minutes after a change.
+_PENDING_SECONDS = 300
 
 _EXCEPTION_MSG = (
     "ChargePoint returned an exception, you might want to "
@@ -43,6 +47,8 @@ class ChargePointChargerChargeLimitSelectEntity(SelectEntity, ChargePointCharger
         self.entity_description = description
         self._attr_name = f"{self.short_charger_model} {description.name_suffix}"
         self._attr_unique_id = f"{charger_id}_{description.key}"
+        self._pending: str | None = None
+        self._pending_until = 0.0
 
     @property
     def options(self) -> list[str]:
@@ -53,7 +59,12 @@ class ChargePointChargerChargeLimitSelectEntity(SelectEntity, ChargePointCharger
 
     @property
     def current_option(self) -> str:
-        return str(self.charger_status.amperage_limit)
+        reported = str(self.charger_status.amperage_limit)
+        if self._pending and time.monotonic() < self._pending_until:
+            if reported != self._pending:
+                return self._pending
+            self._pending = None
+        return reported
 
     async def async_select_option(self, option: str) -> None:
         try:
@@ -63,7 +74,8 @@ class ChargePointChargerChargeLimitSelectEntity(SelectEntity, ChargePointCharger
                 int(option),
             )
             await self.client.set_amperage_limit(self.charger_id, int(option))
-            self.charger_status.amperage_limit = int(option)
+            self._pending = option
+            self._pending_until = time.monotonic() + _PENDING_SECONDS
         except APIError:
             _LOGGER.exception(_EXCEPTION_MSG)
             raise HomeAssistantError("Cannot set new amperage limit!")

@@ -135,3 +135,40 @@ async def test_amperage_options_recover_after_starting_offline(
     state = hass.states.get(entity_id)
     assert state.state == "24"
     assert state.attributes["options"] == ["16", "20", "24", "32"]
+
+
+async def test_new_limit_is_kept_until_chargepoint_reports_it(
+    hass, setup_integration, mock_client
+):
+    """ChargePoint reports the old limit for a while after a change."""
+    entity_id = get_entity_id(hass, "select", f"{CHARGER_ID}_charging_amperage_limit")
+    coordinator = hass.data[DOMAIN][setup_integration.entry_id][DATA_COORDINATOR]
+
+    async def refresh(limit):
+        status = make_mock_charger_status()
+        status.amperage_limit = limit
+        mock_client.get_home_charger_status.return_value = status
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        return hass.states.get(entity_id).state
+
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": entity_id, "option": "32"},
+        blocking=True,
+    )
+    assert await refresh(24) == "32"
+    assert await refresh(32) == "32"
+    # Once confirmed, a change made in the app is followed right away.
+    assert await refresh(16) == "16"
+
+    # A change that never takes effect isn't shown forever.
+    with patch("custom_components.chargepoint.select._PENDING_SECONDS", 0):
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": entity_id, "option": "32"},
+            blocking=True,
+        )
+    assert await refresh(16) == "16"
